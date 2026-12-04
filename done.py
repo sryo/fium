@@ -160,6 +160,14 @@ def agree(repo, sha, expect, print=print):
         print(f"fium done --start: this change's contract was agreed at {have['at']}: {'; '.join(i['what'] for i in have['items'])}. "
               f"Changing it is the user's call: on their word, delete {f} and --start again")
         return 1
+    # Each test runs once before any code is written (W2): one that already passes can't show the new behaviour. Any
+    # failure counts as red, an import of code not written yet included.
+    green = [(w, c) for w, c in expect if execute(c, repo)["code"] == 0]
+    if green:
+        retry = " ".join(f'--expect "{w}" "{c}"' for w, c in expect)
+        print(f"already_passes: {'; '.join(f'`{c}` ({w})' for w, c in green)} passes before any code is written, so it doesn't "
+              f"test the new behaviour: make it fail first, then: fium done --start {retry}")
+        return 1
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect]}))
     save_verdict(repo, None, [], unmet=[w for w, _ in expect], base=sha)
