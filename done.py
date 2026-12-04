@@ -24,8 +24,10 @@ def how_we_know(goals):
         run = cell(cells, run_at)
         # when <glob> …: before it runs the row only when the change touches a file a glob matches (L5).
         m = re.fullmatch(r"(?:when\s+(.+?):\s+)?(?:(live|costly):\s*)?`(.+)`", run)
+        # blocked: <reason> is a promise nothing can measure yet; it stays open until something does.
+        blocked = re.match(r"blocked:\s*(.*)", run, re.I)
         rows.append({"goal": cells[0], "metric": cells[1] if len(cells) > 1 else "", "cmd": m[3] if m else None,
-                     "kind": m[2] if m else None, "by_hand": run, "text": l,
+                     "kind": m[2] if m else "blocked" if blocked else None, "by_hand": run, "text": l,
                      "where": cell(cells, where_at), "when": m[1].split() if m and m[1] else None})
     return rows
 
@@ -262,7 +264,8 @@ def looked(repo, sha):
 
 def look(repo, sha, notes):
     f, have = looked(repo, sha)
-    by_hand = [r["metric"] for r in how_we_know((repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else "") if not r["cmd"]]
+    by_hand = [r["metric"] for r in how_we_know((repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else "")
+               if not r["cmd"] and r["kind"] != "blocked"]
     for words, saw in notes:
         rows = [m for m in by_hand if words.lower() in m.lower()]
         if len(rows) != 1 or not saw.strip():
@@ -293,7 +296,7 @@ def done_main(a):
         a.json or print(*x, **kw)
     res = done(repo, sha, branch, a.costly, print=tee)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
-        3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
+        3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] or res["open"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
     if a.json:
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
@@ -305,7 +308,8 @@ def done_main(a):
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
 HOLDS = [("unmet", "result not met", "agent"), ("blocked", "broke or crossed a limit", "agent"), ("other_model", "ran on another model at the base", "agent"),
          ("hard", "got worse, held hard", "agent"), ("grew", "got worse past its margin", "user"), ("pending", "costly, not run", "agent"),
-         ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("asks", "dropped from How we know", "user")]
+         ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("asks", "dropped from How we know", "user"),
+         ("open", "blocked, not measured", "user")]
 
 
 def holds(res):
@@ -345,7 +349,7 @@ def done(repo, sha, branch, costly=False, print=print):
     rows = how_we_know(goals)
     dirty = bool(git(repo, "status", "--porcelain").stdout.strip())
     # Read before any row runs: a bench may write into the tree.
-    now_change, saw, unseen = changed(repo, sha), looked(repo, sha)[1], []
+    now_change, saw, unseen, still_open = changed(repo, sha), looked(repo, sha)[1], [], []
     label = {}
     for r in rows:
         label.setdefault(r["cmd"], r["metric"])
@@ -416,9 +420,13 @@ def done(repo, sha, branch, costly=False, print=print):
             table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "not touched"})
             continue
         # Where the row's number came from; a base read back from an earlier done is kept, not measured again.
-        table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "by hand" if not c else
+        table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "blocked" if r["kind"] == "blocked" else "by hand" if not c else
                       "live" if r["kind"] == "live" or c in read else "not run" if c not in here else "new" if c in new_row else
                       "kept base" if kept.get(c) == have.get(c) else "measured now"})
+        if r["kind"] == "blocked":
+            print(f"       {r['by_hand']}")
+            still_open.append(r["metric"])
+            continue
         if not c:
             # A row nobody can run is satisfied only by what was looked at for this change, shown here (W6).
             s = saw.get(r["metric"])
@@ -555,9 +563,11 @@ def done(repo, sha, branch, costly=False, print=print):
         print(f"Couldn't measure: {', '.join(unmeasured)}. It isn't done until they run clean, or the user says they needn't.")
         if any(u.endswith("(live: no before)") for u in unmeasured):
             print("A live row's before is read once, when the plan is frozen: fium done --start.")
+    if still_open:
+        print(f"Blocked, not measured: {', '.join(still_open)}. Measure it with a Run command, or the user says it can wait.")
     if unseen:
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>". '
               "Or the user says it needn't.")
-    return {"unmet": unmet, "unseen": unseen, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
+    return {"unmet": unmet, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
             "other_model": other_model, "failed": failed, "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}}

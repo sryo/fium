@@ -1,5 +1,5 @@
 """fium check: a project against the ✓ rules in RULES.md. Each finding cites a rule id."""
-import re, subprocess
+import os, re, subprocess
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -80,10 +80,69 @@ def check_goals(root):
             elif run is not None and not (cells[run] if len(cells) > run else ""):
                 out.append(finding("G2", "warn", "GOALS.md", f"row without a Run cell: {r.strip()}",
                                    "`the command`, live: `a command on live state`, or by hand"))
+        out += check_promises(root, "\n".join(table))
     elif goals:
         out.append(finding("G2", "error", "GOALS.md", "no metrics table after the goals",
                            "add one: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
     return out
+
+
+USAGE = re.compile(r"^(#{2,3}) (?:use|usage|uso|using|how to use|commands|comandos)\b.*$", re.I | re.M)
+TEST_RUN = re.compile(r"unittest|pytest|node --test|npm (?:run )?test|go test|cargo test|make test|bun test|vitest|jest")
+
+
+def cli_entries(root):
+    # Subcommands a CLI at the repo's root lists in its --help. Only a script that parses arguments is asked: running
+    # one that ignores --help would do whatever it does.
+    out = set()
+    for p in sorted(root.iterdir()):
+        if not (p.is_file() and os.access(p, os.X_OK)) or p.suffix not in ("", ".py", ".js", ".mjs"):
+            continue
+        text = p.read_text(errors="ignore")
+        if not text.startswith("#!") or not re.search(r"argparse|add_parser|commander|yargs|\bclick\b|--help", text):
+            continue
+        try:
+            r = subprocess.run([str(p), "--help"], cwd=root, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        subs = re.search(r"\{([\w-]+(?:,[\w-]+)+)\}", r.stdout)
+        out |= {f"{p.name} {s}" for s in subs[1].split(",")} if subs else set()
+    return out
+
+
+def readme_entries(root):
+    # Commands the README's usage section shows: lines of its code blocks, and inline code that reads like a command.
+    p = root / "README.md"
+    text = p.read_text() if p.exists() else ""
+    out = set()
+    for m in USAGE.finditer(text):
+        end = re.compile(rf"^#{{1,{len(m[1])}}} ", re.M).search(text, m.end())
+        body = text[m.end():end.start() if end else len(text)]
+        blocks = re.findall(r"```\w*\n(.*?)```", body, re.S)
+        cmds = [l for b in blocks for l in b.splitlines()] + re.findall(r"(?<!`)`([a-z][\w.-]* [^`]+)`", re.sub(r"```.*?```", "", body, flags=re.S))
+        for c in cmds:
+            words = c.strip().removeprefix("$ ").removeprefix("./").split()
+            if words and re.fullmatch(r"[a-z][\w.-]*", words[0]):
+                out.add(" ".join(words[:2]) if len(words) > 1 and re.fullmatch(r"[a-z][\w-]*", words[1]) else words[0])
+    return out
+
+
+def check_promises(root, section):
+    # G2: each entry point the repo promises runs in a row, or in a test a row runs, or a row says blocked: and why.
+    entries = cli_entries(root) | readme_entries(root)
+    if not entries or not section:
+        return []
+    text = section.lower()
+    tests = ""
+    if TEST_RUN.search(text):
+        tests = "".join(t for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if {"test", "tests"} & set(Path(n).parts) or "test" in Path(n).name)
+    missing = sorted(e for e in entries if e.lower() not in text and not (
+        " " in e and re.search(rf"""["']{re.escape(e.split()[1])}["']|\b{re.escape(e)}\b""", tests)))
+    if not missing:
+        return []
+    return [finding("G2", "warn", "GOALS.md", "promised but measured nowhere: " + ", ".join(f"`{e}`" for e in missing),
+                    "add a How we know row whose Run cell runs it (or runs the tests that do), or a row naming it with Run "
+                    "`blocked: <why it can't be measured yet>`")]
 
 
 def repo_name(root):
@@ -133,13 +192,15 @@ def check_agent_docs(root):
     return out
 
 
-def code_files(root):
-    # The repo's own code, tests, docs and vendored code left out; a file with no extension counts when it has a shebang.
+def code_files(root, skip=None):
+    # The repo's own code, tests, docs and vendored code left out unless skip says otherwise; a file with no extension
+    # counts when it has a shebang.
+    skip = SKIP_DIRS if skip is None else skip
     ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
     names = ls.stdout.splitlines() if not ls.returncode else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
     for n in names:
         p = root / n
-        if Path(n).suffix in CODE_EXT and not SKIP_DIRS & set(Path(n).parts) and p.is_file() and not p.is_symlink():
+        if Path(n).suffix in CODE_EXT and not skip & set(Path(n).parts) and p.is_file() and not p.is_symlink():
             text = p.read_text(errors="ignore")
             if Path(n).suffix or text.startswith("#!"):
                 yield n, text

@@ -29,7 +29,7 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
    - CLAUDE.md → symlink
    - write GOALS.md from what AGENTS.md and the code already say
    - trim the README to why and how
-2. If it has a bench, make it write the run format (K1). If it has none, add the cheapest one that measures its top goal. Give GOALS.md's How we know a Run cell per row (G2), and say in AGENTS.md that a change is done when `fium done` says so (K3). `bench/` may hold `checks` (F4), `inert` (K2), `judge` (loop.md), `affects.json` (L2), `noise.json` (K1) and `learn.json`.
+2. If it has a bench, make it write the run format (K1). If it has none, add the cheapest one that measures its top goal. Give GOALS.md's How we know a Run cell per row and a row per command the CLI or README offers, or Run `blocked: <why>` (G2), and say in AGENTS.md that a change is done when `fium done` says so (K3). `bench/` may hold `checks` (F4), `inert` (K2), `judge` (loop.md), `affects.json` (L2), `noise.json` (K1) and `learn.json`.
 3. Leave renames that would break suites (tests/ → test/) for the user to decide.
 
 ## Build a change (W)
