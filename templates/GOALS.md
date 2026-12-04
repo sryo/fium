@@ -15,8 +15,7 @@ When two goals conflict, the higher one wins.
 ## How we know
 | Goal | Metric | Where | Run |
 |---|---|---|---|
-| 1 | what is measured | `command or file` | `what fium done runs`, costly: `…`, live: `…`, or by hand |
-| 1 | `NAME <command>` the README offers | `command or file` | blocked: why nothing can measure it yet |
+| 1 | what is measured | `command or file` | `what fium done runs`, costly: `…`, live: `…`, by hand, or blocked: why nothing can measure it yet |
 
 Caps: `all=ask quality=hard time=ask+10%`
 

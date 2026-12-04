@@ -80,7 +80,7 @@ def check_goals(root):
             elif run is not None and not (cells[run] if len(cells) > run else ""):
                 out.append(finding("G2", "warn", "GOALS.md", f"row without a Run cell: {r.strip()}",
                                    "`the command`, live: `a command on live state`, or by hand"))
-        out += check_promises(root, "\n".join(table))
+        out += check_promises(root, table, run)
     elif goals:
         out.append(finding("G2", "error", "GOALS.md", "no metrics table after the goals",
                            "add one: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
@@ -91,6 +91,12 @@ USAGE = re.compile(r"^(#{2,3}) (?:use|usage|uso|using|how to use|commands|comand
 TEST_RUN = re.compile(r"unittest|pytest|node --test|npm (?:run )?test|go test|cargo test|make test|bun test|vitest|jest")
 
 
+def shebang(p):
+    # Read two bytes, not the whole file: an extensionless file may be a large binary.
+    with open(p, "rb") as f:
+        return f.read(2) == b"#!"
+
+
 def cli_entries(root):
     # Subcommands a CLI at the repo's root lists in its --help. Only a script that parses arguments is asked: running
     # one that ignores --help would do whatever it does.
@@ -98,11 +104,15 @@ def cli_entries(root):
     for p in sorted(root.iterdir()):
         if not (p.is_file() and os.access(p, os.X_OK)) or p.suffix not in ("", ".py", ".js", ".mjs"):
             continue
+        if not shebang(p):
+            continue
         text = p.read_text(errors="ignore")
-        if not text.startswith("#!") or not re.search(r"argparse|add_parser|commander|yargs|\bclick\b|--help", text):
+        if not re.search(r"argparse|add_parser|commander|yargs|\bclick\b|--help", text):
             continue
         try:
-            r = subprocess.run([str(p), "--help"], cwd=root, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+            # A Python CLI would leave __pycache__ in the repo; a check never writes there.
+            r = subprocess.run([str(p), "--help"], cwd=root, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
         except (OSError, subprocess.TimeoutExpired):
             continue
         subs = re.search(r"\{([\w-]+(?:,[\w-]+)+)\}", r.stdout)
@@ -127,14 +137,17 @@ def readme_entries(root):
     return out
 
 
-def check_promises(root, section):
-    # G2: each entry point the repo promises runs in a row, or in a test a row runs, or a row says blocked: and why.
+def check_promises(root, table, run):
+    # G2: each entry point the repo promises runs in a Run cell, or in a test a Run cell runs, or a row names it and
+    # says blocked: and why. A mention elsewhere in a row measures nothing.
     entries = cli_entries(root) | readme_entries(root)
-    if not entries or not section:
+    if not entries or run is None:
         return []
-    text = section.lower()
+    cells = [[c.strip() for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] for r in table[2:]]
+    runs = [c[run] if len(c) > run else "" for c in cells]
+    text = "\n".join(runs + [r for r, x in zip(table[2:], runs) if x.lower().startswith("blocked:")]).lower()
     tests = ""
-    if TEST_RUN.search(text):
+    if TEST_RUN.search("\n".join(runs)):
         tests = "".join(t for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if {"test", "tests"} & set(Path(n).parts) or "test" in Path(n).name)
     missing = sorted(e for e in entries if e.lower() not in text and not (
         " " in e and re.search(rf"""["']{re.escape(e.split()[1])}["']|\b{re.escape(e)}\b""", tests)))
@@ -200,10 +213,8 @@ def code_files(root, skip=None):
     names = ls.stdout.splitlines() if not ls.returncode else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
     for n in names:
         p = root / n
-        if Path(n).suffix in CODE_EXT and not skip & set(Path(n).parts) and p.is_file() and not p.is_symlink():
-            text = p.read_text(errors="ignore")
-            if Path(n).suffix or text.startswith("#!"):
-                yield n, text
+        if Path(n).suffix in CODE_EXT and not skip & set(Path(n).parts) and p.is_file() and not p.is_symlink() and (Path(n).suffix or shebang(p)):
+            yield n, p.read_text(errors="ignore")
 
 
 # Where a tool stops with a message: Python's exits, JS's throws and console.error, Go's log.Fatal, a shell's echo to stderr.
