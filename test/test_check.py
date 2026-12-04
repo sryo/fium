@@ -329,6 +329,30 @@ Cosas.
         levels = set(re.findall(r'finding\("[A-Z]\d+", "(\w+)"', (FIUM.parent / "check.py").read_text()))
         self.assertEqual(levels, {"error", "warn"})
 
+    def test_s2_an_error_without_a_code_or_a_next_step_warns(self):
+        tool = ('import sys\n'
+                'if a:\n    sys.exit("something broke")\n'
+                'if b:\n    sys.exit(f"no_config: no {name}.toml found; write it from demo.example.toml")\n'
+                'if c:\n    raise SystemExit("bad_arg: missing")\n'
+                'if d:\n    sys.exit(f"stale_run: rerun it: `demo bench`"\n             f" or pass --force")\n'
+                'sys.exit(1)\n')
+        make(self.root, **{"tool.py": tool, "web/app.js": 'throw new Error("bad input");\nthrow new Error("bad_input: pass --in <file>");\n',
+                           "test/test_tool.py": 'sys.exit("whatever")\n'})
+        code, f = check(self.root)
+        self.assertEqual(code, 0, "precision is low, so it warns")
+        hits = {x["file"]: x for x in f if x["rule"] == "S2"}
+        self.assertEqual(set(hits), {"tool.py", "web/app.js"}, "tests are left out")
+        self.assertIn("2 errors", hits["tool.py"]["msg"])
+        self.assertIn("tool.py:3", hits["tool.py"]["msg"], "the first one, by line")
+        self.assertIn("something broke", hits["tool.py"]["msg"])
+        self.assertIn("1 error ", hits["web/app.js"]["msg"])
+        self.assertEqual(hits["tool.py"]["level"], "warn")
+        self.assertIn("code", hits["tool.py"]["fix"])
+
+    def test_s2_fiums_own_errors_say_what_to_do_next(self):
+        _, f = check(ROOT)
+        self.assertEqual([x for x in f if x["rule"] == "S2"], [])
+
     def test_check_all_leaves_the_repo_as_it_was(self):
         make(self.root, **{"bench/checks": "true\n"})
         g = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, text=True, check=True).stdout
