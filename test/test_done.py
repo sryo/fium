@@ -437,6 +437,19 @@ class Done(unittest.TestCase):
         code, out = self.bare("--start", "--expect", "empty input parses", "test -f ok.txt")
         self.assertEqual(code, 0, "nothing was kept, so a red test can start it\n" + out)
 
+    def test_g2_a_blocked_row_stays_open_even_when_nothing_changed(self):
+        self.base(**{"GOALS.md": GOALS.replace("\nCaps:", "| 3 | export | `demo export` | blocked: needs the vendor's sandbox |\n\nCaps:")})
+        self.bare("--start")
+        code, v = self.json("--costly", "--by-hand", "screens", "looked")
+        self.assertEqual(code, 3, "the user decides whether a promise nobody can measure yet may wait")
+        self.assertIn(("blocked, not measured", "Looks right", "export", "user"),
+                      {(h["state"], h["goal"], h["row"], h["whose"]) for h in v["holds"]})
+        code, out = self.done("--costly")
+        self.assertIn("blocked: needs the vendor's sandbox", out)
+        self.assertIn("Blocked, not measured: export", out)
+        code, out = self.bare("--by-hand", "export", "looked")
+        self.assertIn("no_such_row", out, "a blocked row is measured, not looked at")
+
     def test_w2_a_test_red_because_its_code_is_missing_counts_as_red(self):
         self.write(**{"t_new.py": "import parser_not_written_yet\n"})
         code, out = self.bare("--start", "--expect", "parses", "python3 t_new.py")

@@ -349,6 +349,30 @@ Cosas.
         self.assertEqual(hits["tool.py"]["level"], "warn")
         self.assertIn("code", hits["tool.py"]["fix"])
 
+    def test_g2_every_command_the_cli_or_readme_promises_is_measured_or_says_why_not(self):
+        cli = ("#!/usr/bin/env python3\nimport argparse\nap = argparse.ArgumentParser(prog='demo')\nsub = ap.add_subparsers()\n"
+               "for c in ('run', 'stop', 'serve'):\n    sub.add_parser(c, help=c + ' it')\nap.parse_args()\n")
+        readme = README.replace("## Use\nRun it.", "## Use\n```bash\ndemo run\n```\nThen `demo stop`, or `demo tidy` to clean up.")
+        goals = GOALS.replace("`make bench` |", "`./demo run --bench` |\n| 1 | `demo serve` answers | manual | blocked: needs a port CI lacks |")
+        make(self.root, **{"demo": cli, "README.md": readme, "GOALS.md": goals, "test/test_demo.py": 'run(["demo", "stop"])\n'})
+        os.chmod(self.root / "demo", 0o755)
+        code, f = check(self.root)
+        hits = [x for x in f if x["rule"] == "G2"]
+        self.assertEqual(len(hits), 1, hits)
+        self.assertEqual(hits[0]["level"], "warn")
+        self.assertIn("demo stop", hits[0]["msg"], "a test no row runs measures nothing")
+        self.assertIn("demo tidy", hits[0]["msg"], "the README's usage promises it too")
+        for ok in ("demo run", "demo serve"):
+            self.assertNotIn(ok, hits[0]["msg"])
+        self.assertIn("blocked:", hits[0]["fix"])
+        (self.root / "GOALS.md").write_text(goals.replace("| 1 | `demo serve`", "| 1 | tests passing | `test/` | `python3 -m unittest discover -s test` |\n"
+                                                                    "| 1 | `demo tidy` | manual | blocked: not built yet |\n| 1 | `demo serve`"))
+        self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], "a test a row runs counts")
+
+    def test_g2_fiums_own_commands_are_each_measured(self):
+        _, f = check(ROOT)
+        self.assertEqual([x for x in f if x["rule"] == "G2"], [])
+
     def test_s2_fiums_own_errors_say_what_to_do_next(self):
         _, f = check(ROOT)
         self.assertEqual([x for x in f if x["rule"] == "S2"], [])
