@@ -22,10 +22,11 @@ def how_we_know(goals):
     for l in lines[2:]:
         cells = split(l)
         run = cell(cells, run_at)
-        m = re.fullmatch(r"(?:(live|costly):\s*)?`(.+)`", run)
-        rows.append({"goal": cells[0], "metric": cells[1] if len(cells) > 1 else "", "cmd": m[2] if m else None,
-                     "kind": m[1] if m else None, "by_hand": run, "text": l,
-                     "where": cell(cells, where_at)})
+        # when <glob> …: before it runs the row only when the change touches a file a glob matches (L5).
+        m = re.fullmatch(r"(?:when\s+(.+?):\s+)?(?:(live|costly):\s*)?`(.+)`", run)
+        rows.append({"goal": cells[0], "metric": cells[1] if len(cells) > 1 else "", "cmd": m[3] if m else None,
+                     "kind": m[2] if m else None, "by_hand": run, "text": l,
+                     "where": cell(cells, where_at), "when": m[1].split() if m and m[1] else None})
     return rows
 
 
@@ -352,7 +353,12 @@ def done(repo, sha, branch, costly=False, print=print):
     for r in rows:
         if r["kind"] == "live" and (r["cmd"] in read or r["cmd"] in fresh):
             r["kind"] = None
-    cmds = list(dict.fromkeys(r["cmd"] for r in rows if r["cmd"] and (not r["kind"] or r["kind"] == "costly" and costly)))
+    # A row whose when-globs the change doesn't touch sits out, here and at the base, unless another row runs its command.
+    idle = lambda r: r["when"] and not touched(repo, sha, r["when"])
+    for r in rows:
+        r["idle"] = bool(idle(r))
+    rows_run = [r for r in rows if not r["idle"]]
+    cmds = list(dict.fromkeys(r["cmd"] for r in rows_run if r["cmd"] and (not r["kind"] or r["kind"] == "costly" and costly)))
     costly = {r["cmd"] for r in rows if r["kind"] == "costly"}
     timed = lambda c, x: any(m.get("noisy", m.get("kind", "time") in NOISY) for m in measure(x, label[c])["metrics"].values())
     now = {}
@@ -362,7 +368,7 @@ def done(repo, sha, branch, costly=False, print=print):
     base = {c: measure(raw, label[c]) for c, raw in have.items() if c in cmds}
     new_row = {c for c in cmds if c in fresh and c not in base}
     base.update({c: {"ok": True, "s": 0, "metrics": {}, "limits": {}} for c in new_row})
-    raw = {c: now.get(c) or execute(c, repo) for c in cmds + [r["cmd"] for r in rows if r["kind"] == "live"]}
+    raw = {c: now.get(c) or execute(c, repo) for c in cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"]}
     here = {c: measure(x, label[c]) for c, x in raw.items()}
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
@@ -397,6 +403,10 @@ def done(repo, sha, branch, costly=False, print=print):
             shown = r["goal"]
         print(f"  {r['metric']}")
         c = r["cmd"]
+        if r["idle"] and c not in cmds:
+            print(f"       {r['by_hand']}: nothing changed in {', '.join(r['when'])}")
+            table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "not touched"})
+            continue
         # Where the row's number came from; a base read back from an earlier done is kept, not measured again.
         table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "by hand" if not c else
                       "live" if r["kind"] == "live" or c in read else "not run" if c not in here else "new" if c in new_row else

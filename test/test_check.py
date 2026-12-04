@@ -282,6 +282,26 @@ Cosas.
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("transcripts lack the field", r.stdout)
 
+    def test_l5_a_browser_the_tests_drive_is_silenced_when_the_pages_make_sound(self):
+        # WebKit without a window still talks and plays through the Mac's speakers; Playwright can't mute it.
+        launch = "export const abrir = () => webkit.launch({ headless: true })\n"
+        make(self.root, **{"public/pantalla.ts": "speechSynthesis.speak(u)\nconst a = new AudioContext()\n", "bench/util.ts": launch})
+        _, f = check(self.root)
+        l5 = [x for x in f if x["rule"] == "L5"]
+        self.assertTrue(l5 and l5[0]["file"] == "bench/util.ts", f)
+        self.assertIn("speechSynthesis", l5[0]["msg"])
+        self.assertIn("AudioContext", l5[0]["msg"])
+        mudo = "SpeechSynthesis.prototype.speak = () => {}\nAudioNode.prototype.connect = silent\n"
+        (self.root / "bench/util.ts").write_text(launch + mudo)
+        self.assertNotIn("L5", rules(check(self.root)[1]), "its pages start muted")
+        (self.root / "public/pantalla.ts").write_text("document.title = 'x'\n")
+        (self.root / "bench/util.ts").write_text(launch)
+        self.assertNotIn("L5", rules(check(self.root)[1]), "pages that make no sound need nothing")
+
+    def test_l5_a_test_never_plays_a_sound_on_the_mac(self):
+        make(self.root, **{"test/t.sh": "afplay done.wav\n"})
+        self.assertIn("L5", rules(check(self.root)[1], "error"))
+
     def test_every_goal_needs_a_row(self):
         make(self.root, **{"GOALS.md": GOALS.replace("1. **Fast.**", "1. **Fast.**\n2. **Small.**")})
         _, f = check(self.root)

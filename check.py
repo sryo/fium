@@ -188,7 +188,38 @@ def check_tested_fixes(root, n=20):
     return out
 
 
+# What a project's pages use to make sound, and what a test's browser does so it stays silent. Playwright mutes
+# Chromium (--mute-audio) but has no way to mute WebKit or Firefox, which play through the Mac's speakers even headless.
+SOUNDS = {"speechSynthesis": (r"speechSynthesis", r"SpeechSynthesis\.prototype\.speak|speechSynthesis\.speak\s*="),
+          "AudioContext": (r"\bAudioContext\b", r"AudioNode\.prototype\.connect|AudioContext\s*="),
+          "audio and video": (r"new Audio\(|<(audio|video)\b", r"HTMLMediaElement\.prototype")}
+SILENT_LAUNCH = re.compile(r"\b(webkit|firefox)\.(launch|launchPersistentContext)\(")
+# A shell line, or a call that runs one, starting afplay or say (say -o writes a file instead).
+PLAY = r"""(afplay|say)\b(?![^\n]*\s-o\s)"""
+PLAYS = {".sh": re.compile(r"^\s*" + PLAY, re.M), "": re.compile(r"""\b(?:exec\w*|spawn\w*|run|call|Popen|system)\(\s*\[?\s*['"`]""" + PLAY)}
+
+
+def check_quiet(root):
+    # L5: a test or bench is never heard. A browser it drives starts with its pages' sounds silenced; it plays nothing itself.
+    files = [f for f in root.rglob("*") if f.is_file() and f.suffix in CODE_EXT | {".html"} and f.stat().st_size < 500_000
+             and not ({".git", "node_modules", "dist", "build", ".build", "vendor"} & set(f.relative_to(root).parts))]
+    checks = lambda f: {"test", "tests", "bench"} & set(f.relative_to(root).parts)
+    page = "\n".join(f.read_text(errors="ignore") for f in files if not checks(f))
+    used = {name: quiet for name, (loud, quiet) in SOUNDS.items() if re.search(loud, page)}
+    out = []
+    for f in filter(checks, files):
+        text, rel = f.read_text(errors="ignore"), str(f.relative_to(root))
+        if PLAYS.get(f.suffix, PLAYS[""]).search(text):
+            out.append(finding("L5", "error", rel, "plays a sound the user hears", "write it to a file, or leave the sound out of the test"))
+        loud = [name for name, quiet in used.items() if not re.search(quiet, text)] if SILENT_LAUNCH.search(text) else []
+        if loud:
+            out.append(finding("L5", "error", rel, f"its browser plays the pages' {', '.join(loud)} through the speakers, even headless",
+                               "add an init script to every context it opens that silences them (SpeechSynthesis.prototype.speak, "
+                               "AudioNode.prototype.connect through a zero gain, HTMLMediaElement.prototype.play muted)"))
+    return out
+
+
 def check(root):
     root = Path(root).resolve()
-    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root)
+    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root)
 

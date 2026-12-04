@@ -12,7 +12,7 @@ How every project here is laid out, measured and improved. Each rule has an id f
 
 ## Goals (G)
 - **G1** GOALS.md says what the project is for, what is never traded, its goals numbered in priority order, how each is measured, and its non-goals, under any headings in any language.
-- **G2 ✓** Every goal has a row in the metrics table, the first Markdown table after the numbered goals: Goal | Metric | Where | Run, in any language. Where measures it, or "manual". Run is what `fium done` runs (K3): `` `cmd` ``, `` costly: `cmd` `` (only with `--costly`), `` live: `cmd` ``, or by hand (a mano), passing only on `fium done --by-hand` (W6). A command's last line is a run file (K1) or a number.
+- **G2 ✓** Every goal has a row in the metrics table, the first Markdown table after the numbered goals: Goal | Metric | Where | Run, in any language. Where measures it, or "manual". Run is what `fium done` runs (K3): `` `cmd` ``, `` costly: `cmd` `` (only with `--costly`), `` live: `cmd` ``, any of them after `` when <glob> …: `` (only when the change touches a file a glob matches, L5), or by hand (a mano), passing only on `fium done --by-hand` (W6). A command's last line is a run file (K1) or a number.
 
 ## README (R)
 A README is for someone deciding whether they want this, and then using it. It says why it's useful and how to use it, in plain words. Use rooms, avis and perch as models.
@@ -25,6 +25,7 @@ A README is for someone deciding whether they want this, and then using it. It s
 - **L2** A live run covers only the tasks `fium affects <base>..HEAD` names, at 2 reps; a third only when they disagree, 3 to refresh a baseline. Read the transcripts you have first and batch fixes into one run.
 - **L3** A check that opens a window or drives a browser runs where the user isn't looking: headless, on a loft (perch `new_tab {loft:"WxH"}`) or in a room. Never in their tabs, windows or front app; looking at a screen (W6) counts. One that has to take the front (a device, another app) runs `fium away` first and goes on only when it exits 0; otherwise it stops and its row reads as not measured.
 - **L4** Work that keeps running while the user is away (a loop, a long bench, a live run) starts under `veil up --owner <its pid>`, so the Mac is covered and locks on the first touch or when the work ends. Before starting, `veil status` must say a veil is up; if the `veil` command is missing, say so instead of leaving the Mac unlocked.
+- **L5 ✓** A test or bench is never noticed by the user: it makes no sound, opens no window they see and takes no focus (L3). A browser it drives starts with its pages' speech, Web Audio and media silenced; WebKit and Firefox play through the Mac's speakers even headless, and Playwright mutes only Chromium. A sound it checks is counted or written to a file, never played. A row that's slow or that a person could notice runs only when the change touches what it measures: `` when <glob> …: `cmd` `` in its Run cell.
 
 ## Cost (K)
 A change is done when the user has seen what it did to each of the project's own metrics and says it can merge. `fium done` measures them; something that broke or crossed a limit blocks it.

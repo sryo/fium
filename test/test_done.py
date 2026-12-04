@@ -122,6 +122,22 @@ class Done(unittest.TestCase):
         self.assertEqual(code, 3, out)
         self.assertIn("nothing recorded", out)
 
+    def test_l5_a_row_with_when_runs_only_when_the_change_touches_its_globs(self):
+        # A slow or noticeable row (a voice, a window) runs only when the change touches what it measures.
+        self.base(**{"GOALS.md": GOALS.replace("| `python3 l.py \\| cat` |", "| when l.py lib/*: `python3 l.py \\| cat` |"),
+                     "l.py": "open('ran-l.txt', 'a').write('x'); print(100)"})
+        self.bare("--start")
+        self.write(**{"m.py": "print(5)  # same number"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 0, "a row nothing touched neither blocks nor asks\n" + out)
+        self.assertIn("nothing changed in l.py, lib/*", out.split("Small logs")[1])
+        self.assertFalse((self.d / "ran-l.txt").exists(), "its command didn't run, here or at the base")
+        self.assertNotIn("Couldn't measure", out)
+        self.write(**{"l.py": "open('ran-l.txt', 'a').write('x'); print(100)  # touched"})
+        code, out = self.done("--costly")
+        self.assertTrue((self.d / "ran-l.txt").exists(), "a change to its file runs it\n" + out)
+        self.assertIn("log lines", out)
+
     def test_the_verdict_is_saved_whatever_the_output_is_piped_into(self):
         # A turn-end check reads it when the agent read only part of what fium done printed.
         from done import saved_verdict
