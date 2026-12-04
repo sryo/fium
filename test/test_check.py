@@ -365,6 +365,9 @@ Cosas.
         for ok in ("demo run", "demo serve"):
             self.assertNotIn(ok, hits[0]["msg"])
         self.assertIn("blocked:", hits[0]["fix"])
+        (self.root / "GOALS.md").write_text(goals.replace("| 1 | p50", "| 1 | `demo stop` time, `demo tidy` | `x` | `make other` |\n| 1 | p50"))
+        hit = next(x for x in check(self.root)[1] if x["rule"] == "G2")
+        self.assertIn("demo stop", hit["msg"], "named in a Metric cell, run by nothing")
         (self.root / "GOALS.md").write_text(goals.replace("| 1 | `demo serve`", "| 1 | tests passing | `test/` | `python3 -m unittest discover -s test` |\n"
                                                                     "| 1 | `demo tidy` | manual | blocked: not built yet |\n| 1 | `demo serve`"))
         self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], "a test a row runs counts")
@@ -378,11 +381,14 @@ Cosas.
         self.assertEqual([x for x in f if x["rule"] == "S2"], [])
 
     def test_check_all_leaves_the_repo_as_it_was(self):
-        make(self.root, **{"bench/checks": "true\n"})
+        cli = "#!/usr/bin/env python3\nimport argparse, helper\nargparse.ArgumentParser().add_subparsers().add_parser('go')\n"
+        make(self.root, **{"bench/checks": "true\n", "demo": cli, "helper.py": "x = 1\n"})
+        os.chmod(self.root / "demo", 0o755)
         g = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, text=True, check=True).stdout
         g("init", "-q", "-b", "main"); g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start")
         before = g("rev-parse", "HEAD"), g("status", "--porcelain", "--ignored")
-        subprocess.run([sys.executable, str(FIUM), "check", "--all", self.tmp.name], capture_output=True)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        subprocess.run([sys.executable, str(FIUM), "check", "--all", self.tmp.name], capture_output=True, env=env)
         self.assertEqual((g("rev-parse", "HEAD"), g("status", "--porcelain", "--ignored")), before)
 
     def test_agents_md_needs_no_test_heading(self):
