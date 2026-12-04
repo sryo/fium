@@ -24,6 +24,7 @@ A README is for someone deciding whether they want this, and then using it. It s
 - **L1** Before a live run, state its cost in tokens, turns and wall time, never dollars.
 - **L2** A live run covers only the tasks `fium affects <base>..HEAD` names, at 2 reps; a third only when they disagree, 3 to refresh a baseline. Read the transcripts you have first and batch fixes into one run.
 - **L3** A check that opens a window or drives a browser runs where the user isn't looking: headless, on a loft (perch `new_tab {loft:"WxH"}`) or in a room. Never in their tabs, windows or front app; looking at a screen (W6) counts. One that has to take the front (a device, another app) runs `fium away` first and goes on only when it exits 0; otherwise it stops and its row reads as not measured.
+- **L4** Work that keeps running while the user is away (a loop, a long bench, a live run) starts under `veil up --owner <its pid>`, so the Mac is covered and locks on the first touch or when the work ends. Before starting, `veil status` must say a veil is up; if the `veil` command is missing, say so instead of leaving the Mac unlocked.
 
 ## Cost (K)
 A change is done when the user has seen what it did to each of the project's own metrics and says it can merge. `fium done` measures them; something that broke or crossed a limit blocks it.
