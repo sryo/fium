@@ -133,6 +133,60 @@ def check_agent_docs(root):
     return out
 
 
+def code_files(root):
+    # The repo's own code, tests, docs and vendored code left out; a file with no extension counts when it has a shebang.
+    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
+    names = ls.stdout.splitlines() if not ls.returncode else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
+    for n in names:
+        p = root / n
+        if Path(n).suffix in CODE_EXT and not SKIP_DIRS & set(Path(n).parts) and p.is_file() and not p.is_symlink():
+            text = p.read_text(errors="ignore")
+            if Path(n).suffix or text.startswith("#!"):
+                yield n, text
+
+
+# Where a tool stops with a message: Python's exits, JS's throws and console.error, Go's log.Fatal, a shell's echo to stderr.
+EXITS = re.compile(r"\b(?:sys\.exit|SystemExit|throw new \w*Error|console\.error|log\.Fatalf?)\(|^\s*echo\b(?=.*>&2)", re.M)
+LITERAL = re.compile(r"""[fr]?(["'`])((?:\\.|(?!\1).)*)\1""")
+# A stable code, then a colon: no_config, stale_tab.
+ERROR_CODE = re.compile(r"\s*[a-z][a-z0-9]*(?:_[a-z0-9]+)+:")
+# The next step: a command in backticks, a flag, a path or a file, or a verb that says what to do.
+REMEDY = re.compile(r"`[^`]+`|(?<![\w-])--[a-z]|\w/[\w.*<>-]|\.(?:py|js|ts|json|md|sh|toml|ya?ml|txt)\b|"
+                    r"\b(?:run|rerun|pass|add|write|delete|set|install|commit|revert|use|fix|create|open|put|name|start|measure)\b", re.I)
+
+
+def error_messages(text):
+    # (line, message) for each place that stops with a string; a bare exit code says nothing, so it's skipped.
+    for m in EXITS.finditer(text):
+        if m[0].lstrip().startswith("echo"):
+            stmt = text[m.start():text.find("\n", m.start())]
+        else:
+            depth, i = 1, m.end()
+            while depth and i < min(len(text), m.end() + 800):
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                i += 1
+            stmt = text[m.end():i]
+        # Only a message counts: an exit whose argument opens with a string, not a computed exit code.
+        stmt = stmt.lstrip()[4:] if stmt.lstrip().startswith("echo") else stmt
+        parts = [p[2] for p in LITERAL.finditer(stmt)]
+        if parts and LITERAL.match(stmt.lstrip()):
+            yield text.count("\n", 0, m.start()) + 1, "".join(parts)
+
+
+def check_errors(root):
+    # S2: an agent reads a tool's error and goes on alone only if it says which error it is and what to do next.
+    out = []
+    for name, text in code_files(root):
+        bad = [(n, msg) for n, msg in error_messages(text) if not (ERROR_CODE.match(msg) and REMEDY.search(msg))]
+        if bad:
+            n, msg = bad[0]
+            out.append(finding("S2", "warn", name, f"{len(bad)} error{'s' if len(bad) > 1 else ''} without a code or a next step, "
+                                                   f"first at {name}:{n}: {msg[:80]!r}",
+                               "start each with a snake_case code and give the exact command or path that fixes it, "
+                               "like 'no_goals: GOALS.md is missing; copy templates/GOALS.md'"))
+    return out
+
+
 def own_checks(root):
     # A project's checks fium can't know about, one shell command per line, run from its root (F4).
     p = root / "bench" / "checks"
@@ -221,5 +275,5 @@ def check_quiet(root):
 
 def check(root):
     root = Path(root).resolve()
-    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root)
+    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root) + check_errors(root)
 

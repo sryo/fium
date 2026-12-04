@@ -41,11 +41,11 @@ def main():
     ap.add_argument("--labels", default=str(home / "hook-labels.json"))
     a = ap.parse_args()
     if not Path(a.labels).is_file():
-        sys.exit(f"bench/hook.py: no labels at {a.labels}, so nothing to replay.")
+        sys.exit(f"no_labels: bench/hook.py has no labels at {a.labels}, so nothing to replay; write {{session.jsonl: [turn, ...]}} there or pass --labels <file>")
     labels = json.loads(Path(a.labels).read_text())
     gone = [f for f in labels if not Path(f).is_file()]
     if gone:
-        sys.exit(f"bench/hook.py: labelled sessions are gone, so they'd count as clean: {', '.join(gone)}")
+        sys.exit(f"sessions_gone: bench/hook.py's labelled sessions are gone, so they'd count as clean: {', '.join(gone)}; remove them from {a.labels}")
     git = lambda *x: subprocess.run(["git", "-C", str(ROOT), *x], capture_output=True, text=True).stdout.strip()
     commit, dirty = git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
     wrong = missed = 0

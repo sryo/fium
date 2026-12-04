@@ -157,7 +157,7 @@ def agree(repo, sha, expect, print=print):
     f = contract_file(repo, sha)
     if f.exists():
         have = json.loads(f.read_text())
-        print(f"fium done --start: this change's contract was agreed at {have['at']}: {'; '.join(i['what'] for i in have['items'])}. "
+        print(f"contract_set: this change's contract was agreed at {have['at']}: {'; '.join(i['what'] for i in have['items'])}. "
               f"Changing it is the user's call: on their word, delete {f} and --start again")
         return 1
     # Each test runs once before any code is written (W2): one that already passes can't show the new behaviour. Any
@@ -182,7 +182,7 @@ def start(repo, sha, expect=(), print=print):
     rows = [r for r in how_we_know(goals) if r["kind"] == "live"]
     f, have = live_before(repo, sha)
     if have:
-        print(f"fium done --start: this change's before was read at {have['at']}; delete {f} to read it again")
+        print(f"before_read: this change's before was read at {have['at']}; delete {f} to read it again")
         return 1
     raw = {r["cmd"]: execute(r["cmd"], repo) for r in rows}
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -266,7 +266,7 @@ def look(repo, sha, notes):
     for words, saw in notes:
         rows = [m for m in by_hand if words.lower() in m.lower()]
         if len(rows) != 1 or not saw.strip():
-            sys.exit(f'fium done --by-hand "{words}": name one row checked by hand by words from its metric, then what you looked at. '
+            sys.exit(f'no_such_row: fium done --by-hand "{words}": name one row checked by hand by words from its metric, then what you looked at. '
                      f"The rows: {'; '.join(by_hand) or 'none'}")
         have[rows[0]] = {"saw": saw.strip(), "change": changed(repo, sha)}
     f.parent.mkdir(parents=True, exist_ok=True)

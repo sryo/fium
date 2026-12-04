@@ -72,7 +72,7 @@ def at(p):
 
 
 def die(msg, code=1):
-    print(f"learn: {msg}", file=sys.stderr)
+    print(msg, file=sys.stderr)
     sys.exit(code)
 
 
@@ -531,11 +531,11 @@ def cmd_stale(a):
 
 def cmd_keep(a):
     if a.kind not in ("hint", "doc"):
-        die(f"unknown kind {a.kind}: hint or doc", 2)
+        die(f"bad_kind: unknown kind {a.kind}; pass --kind hint or --kind doc", 2)
     if any(r["id"] == a.id for r in lessons()):
-        die(f"lesson {a.id} already exists", 2)
+        die(f"lesson_exists: lesson {a.id} already exists; pick another --id", 2)
     if a.kind == "hint" and not a.error or a.kind == "doc" and not a.file:
-        die("a hint lesson needs --error, a doc lesson --file", 2)
+        die("missing_arg: a hint lesson needs --error, a doc lesson --file; pass it and keep again", 2)
     row = {"id": a.id, "kind": a.kind, "expect": a.expect, "added": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
     row.update({k: v for k, v in (("error", a.error), ("file", a.file), ("signature", a.signature), ("evidence", a.evidence)) if v})
     # A lesson records a fix that already landed, so it must hold now; and what it guards must not
@@ -543,10 +543,10 @@ def cmd_keep(a):
     tables = helper_tables()
     failure = forgotten(row, tables)
     if failure:
-        die(f"no fix in place: {failure}; land the fix (test first), then keep it", 2)
+        die(f"no_fix: no fix in place: {failure}; land the fix (test first), then keep it", 2)
     for text in guarded(row, tables):
         if NEGATIVE.search(text) and not WAY_THROUGH.search(text):
-            die(f"negative claim with no way through: {text.strip()!r}; say what to do instead", 2)
+            die(f"no_way_through: negative claim with no way through: {text.strip()!r}; say what to do instead", 2)
     os.makedirs(os.path.dirname(os.path.abspath(LESSONS)), exist_ok=True)
     with open(LESSONS, "a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -602,7 +602,7 @@ def cmd_check(a):
     for g in gates:
         print("$ " + " ".join(g), flush=True)
         if not a.dry_run and subprocess.run(g, cwd=REPO).returncode:
-            die(f"gate failed: {' '.join(g)}")
+            die(f"gate_failed: gate failed: {' '.join(g)}; run it, fix what it reports, then fium learn check again")
     if not a.dry_run:
         print("every gate passed")
 

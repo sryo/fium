@@ -47,6 +47,7 @@ How a change goes from an idea to done.
 
 ## Learning (S)
 - **S1** Put the fix where the agent is when it fails. An error message that names the fix beats a line in a doc. An error or empty state a user sees says what happened and what to do next. When a failure comes back after its fix, move the fix closer to that point.
+- **S2 ✓** Every error a tool returns to an agent starts with a stable code (`no_goals:`) and gives the next step, an exact command or path, so the agent goes on without the user.
 
 ## Commits (C)
 - **C1** Commit messages say what landed, in the style of the repo's recent `git log`.

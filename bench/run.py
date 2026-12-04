@@ -57,7 +57,7 @@ def wall_ms(cmd, cwd):
     ms = round((time.perf_counter() - t) * 1000, 2)
     # A run that failed timed its failure, which is usually faster.
     if r.returncode:
-        raise SystemExit(f"bench: {' '.join(map(str, cmd))} exited {r.returncode}, so it isn't a timing: {r.stderr.decode(errors='replace').strip()[-300:]}")
+        raise SystemExit(f"run_failed: bench: {' '.join(map(str, cmd))} exited {r.returncode}, so it isn't a timing; fix it, then rerun bench/run.py: {r.stderr.decode(errors='replace').strip()[-300:]}")
     return ms
 
 
@@ -103,7 +103,7 @@ def main():
     rev = json.loads((ROOT / "bench" / "baseline.json").read_text())["commit"] if a.paired == "baseline" else a.paired
     sha = git("rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
     if not sha:
-        sys.exit(f"--paired: {rev!r} is not a commit. Put the output path before --paired, or write --paired=REV.")
+        sys.exit(f"not_a_commit: --paired: {rev!r} is not a commit. Put the output path before --paired, or write --paired=REV.")
     rev = sha
     with tempfile.TemporaryDirectory() as t:
         for p in code(rev):
