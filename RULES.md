@@ -12,7 +12,7 @@ How every project here is laid out, measured and improved. Each rule has an id f
 
 ## Goals (G)
 - **G1** GOALS.md says what the project is for, what is never traded, its goals numbered in priority order, how each is measured, and its non-goals, under any headings in any language.
-- **G2 ✓** Every goal has a row in the metrics table, the first Markdown table after the numbered goals: Goal | Metric | Where | Run, in any language. Where measures it, or "manual". Run is what `fium done` runs (K3): `` `cmd` ``, `` costly: `cmd` `` (only with `--costly`), `` live: `cmd` ``, any of them after `` when <glob> …: `` (only when the change touches a file a glob matches, L5), or by hand (a mano), passing only on `fium done --by-hand` (W6). A command's last line is a run file (K1) or a number.
+- **G2 ✓** Every goal has a row in the metrics table, the first Markdown table after the numbered goals: Goal | Metric | Where | Run, in any language. Where measures it, or "manual". Run is what `fium done` runs (K3): `` `cmd` ``, `` costly: `cmd` `` (only with `--costly`), `` live: `cmd` ``, any of them after `` when <glob> …: `` (only when the change touches a file a glob matches, L5), or by hand (a mano), passing only on `fium done --by-hand` (W6). A command's last line is a run file (K1) or a number. Every command the CLI's `--help` or the README's usage offers runs in a row, or in a test a row runs; one nothing can measure yet gets a row with Run `blocked: <why>`, which `fium done` lists without holding it.
 
 ## README (R)
 A README is for someone deciding whether they want this, and then using it. It says why it's useful and how to use it, in plain words. Use rooms, avis and perch as models.
@@ -38,7 +38,7 @@ A change is done when the user has seen what it did to each of the project's own
 ## Work (W)
 How a change goes from an idea to done.
 - **W1** Read the repo, then reply once: the plan (`R1…Rn`, each a result and the test that shows it, an R for each README or GOALS promise asked for, what's out, the numbers it moves, and each added path's fallbacks and what the screen shows after) and at most three questions, each with a default. Numbers, not adjectives. The user's yes takes the defaults and freezes the plan (K3); each R and its test become the change's contract (`fium done --start --expect`).
-- **W2 ✓** Test first: each R's test names it and fails before the code; a fix starts with one that fails on the bug, or, for a doc or message, a check that it stays. Never edit an expectation to fit the code. A flaky test is never rerun until it passes, slept on or skipped: find why it flakes, or delete it and say why.
+- **W2 ✓** Test first: each R's test names it and fails before the code (`fium done --start` refuses one that already passes); a fix starts with one that fails on the bug, or, for a doc or message, a check that it stays. Never edit an expectation to fit the code. A flaky test is never rerun until it passes, slept on or skipped: find why it flakes, or delete it and say why.
 - **W3** One goal, about 100 lines besides tests; "for now" is another change. Done is every R green and its row (K4) run for real, checked against what the user first asked; for a project or its README, every promise in README and GOALS, built and measured or cut on the user's OK. Until then, keep working without asking; stop only when the contract is met or for an answer only the user can give. A problem the change caused is never deferred.
 - **W4** Tell the user things in their words: a goal by its name, a rule by what it says, each number with what it measures and its before → after. Never a goal's number, a rule's id or a cap's level. Say which paths ran for real.
 - **W5** The project is yours while you work in it, not only your change. Once the user says done (K3), landing it is yours too, without asking: commit, merge, push, clear its branches and worktrees. "Merge" means every branch: merge it or discard it if stale, keeping what passes, and say which. Only the user decides done, the caps (K5), and anything that deletes their data or rewrites history.
@@ -47,6 +47,7 @@ How a change goes from an idea to done.
 
 ## Learning (S)
 - **S1** Put the fix where the agent is when it fails. An error message that names the fix beats a line in a doc. An error or empty state a user sees says what happened and what to do next. When a failure comes back after its fix, move the fix closer to that point.
+- **S2 ✓** Every error a tool returns to an agent starts with a stable code (`no_goals:`) and gives the next step, an exact command or path, so the agent goes on without the user.
 
 ## Commits (C)
 - **C1** Commit messages say what landed, in the style of the repo's recent `git log`.

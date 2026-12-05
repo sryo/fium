@@ -420,11 +420,41 @@ class Done(unittest.TestCase):
         self.assertNotIn("isn't met", out)
 
     def test_a_contract_is_set_once_and_changing_it_is_the_users_call(self):
-        self.bare("--start", "--expect", "a", "true")
-        code, out = self.bare("--start", "--expect", "b", "true")
+        self.bare("--start", "--expect", "a", "false")
+        code, out = self.bare("--start", "--expect", "b", "false")
         self.assertEqual(code, 1)
         self.assertIn("contract", out)
         self.assertIn("a", out)
+
+    def test_w2_a_test_that_already_passes_at_start_is_refused(self):
+        code, out = self.bare("--start", "--expect", "empty input parses", "test -f m.py", "--expect", "b", "false")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("already_passes:"), "a stable code first\n" + out)
+        self.assertIn("empty input parses", out)
+        self.assertIn("make it fail first", out)
+        self.assertIn('fium done --start --expect "empty input parses" "test -f m.py"', out, "the exact retry")
+        self.assertNotIn("contract, against", out, "no contract agreed")
+        code, out = self.bare("--start", "--expect", "empty input parses", "test -f ok.txt")
+        self.assertEqual(code, 0, "nothing was kept, so a red test can start it\n" + out)
+
+    def test_g2_a_blocked_row_is_listed_but_never_holds_done(self):
+        self.base(**{"GOALS.md": GOALS.replace("\nCaps:", "| 3 | export | `demo export` | blocked: needs the vendor's sandbox |\n\nCaps:")})
+        self.bare("--start")
+        code, v = self.json("--costly", "--by-hand", "screens", "looked")
+        self.assertEqual(code, 0, "a promise nobody can measure yet never waits on the user")
+        self.assertFalse(v["holds"], v["holds"])
+        self.assertIn(("Looks right", "export", "blocked"), {(r["goal"], r["row"], r["from"]) for r in v["rows"]})
+        code, out = self.done("--costly")
+        self.assertIn("blocked: needs the vendor's sandbox", out)
+        self.assertIn("Blocked, not measured: export", out)
+        code, out = self.bare("--by-hand", "export", "looked")
+        self.assertIn("no_such_row", out, "a blocked row is measured, not looked at")
+
+    def test_w2_a_test_red_because_its_code_is_missing_counts_as_red(self):
+        self.write(**{"t_new.py": "import parser_not_written_yet\n"})
+        code, out = self.bare("--start", "--expect", "parses", "python3 t_new.py")
+        self.assertEqual(code, 0, out)
+        self.assertIn("contract, against", out)
 
     def copies(self):
         return [p for p in self.d.parent.iterdir() if p.name.startswith(f".fium-done-{self.d.name}-")]

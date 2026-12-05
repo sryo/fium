@@ -86,14 +86,14 @@ def outcome(res, target, cut=False):
 
 def attempt(repo, rows, a):
     if git(repo, "status", "--porcelain").stdout.strip():
-        sys.exit("Commit the attempt first, so it can be measured and reverted.")
+        sys.exit("not_committed: commit the attempt first, so it can be measured and reverted: `git commit -am \"<what it tries>\"`, then fium try again")
     branch = base_branch(repo)
     anchor = git(repo, "merge-base", branch, "HEAD").stdout.strip()
     keeps = [r["commit"] for r in rows if r["status"] == "keep"]
     base = keeps[-1] if keeps else anchor
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     if head == base:
-        sys.exit("HEAD is the last keep: commit the attempt first.")
+        sys.exit("no_attempt: HEAD is the last keep; commit the attempt first (`git commit -am \"<what it tries>\"`), then fium try again")
     size = lambda rev, f: int(git(repo, "cat-file", "-s", f"{rev}:{f}").stdout.strip() or 0)
     cut = sum(size("HEAD", f) - size(base, f) for f in git(repo, "diff", "--name-only", base, "HEAD").stdout.split()) < 0
     res = done(repo, base, branch, a.costly)
@@ -118,7 +118,7 @@ def confirm(repo, rows, a):
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     last = rows[-1] if rows else {}
     if last.get("status") != "confirm" or last.get("commit") != head:
-        sys.exit("Nothing to confirm: HEAD isn't an attempt fium try marked confirm.")
+        sys.exit("nothing_to_confirm: HEAD isn't an attempt fium try marked confirm; run `fium try \"<idea>\"` on it first")
     res = done(repo, last["base"], base_branch(repo), True)
     status, reason = outcome(res, last.get("target"))
     if status == "keep":
@@ -142,7 +142,7 @@ def try_main(a):
     rows = [r for r in every if r.get("branch") == here]
     judges = judge_changed(repo, rows)
     if judges:
-        sys.exit(f"This attempt changes the judge: {', '.join(judges)}. Revert it; an attempt can't change how it's judged (bench/judge).")
+        sys.exit(f"judge_changed: this attempt changes the judge: {', '.join(judges)}. Revert it; an attempt can't change how it's judged (bench/judge).")
     if a.confirm:
         return confirm(repo, rows, a)
     if a.idea and not a.record:

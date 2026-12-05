@@ -24,8 +24,10 @@ def how_we_know(goals):
         run = cell(cells, run_at)
         # when <glob> …: before it runs the row only when the change touches a file a glob matches (L5).
         m = re.fullmatch(r"(?:when\s+(.+?):\s+)?(?:(live|costly):\s*)?`(.+)`", run)
+        # blocked: <reason> is a promise nothing can measure yet; it is listed, never holding done.
+        blocked = re.match(r"blocked:\s*(.*)", run, re.I)
         rows.append({"goal": cells[0], "metric": cells[1] if len(cells) > 1 else "", "cmd": m[3] if m else None,
-                     "kind": m[2] if m else None, "by_hand": run, "text": l,
+                     "kind": m[2] if m else "blocked" if blocked else None, "by_hand": run, "text": l,
                      "where": cell(cells, where_at), "when": m[1].split() if m and m[1] else None})
     return rows
 
@@ -157,8 +159,16 @@ def agree(repo, sha, expect, print=print):
     f = contract_file(repo, sha)
     if f.exists():
         have = json.loads(f.read_text())
-        print(f"fium done --start: this change's contract was agreed at {have['at']}: {'; '.join(i['what'] for i in have['items'])}. "
+        print(f"contract_set: this change's contract was agreed at {have['at']}: {'; '.join(i['what'] for i in have['items'])}. "
               f"Changing it is the user's call: on their word, delete {f} and --start again")
+        return 1
+    # Each test runs once before any code is written (W2): one that already passes can't show the new behaviour. Any
+    # failure counts as red, an import of code not written yet included.
+    green = [(w, c) for w, c in expect if execute(c, repo)["code"] == 0]
+    if green:
+        retry = " ".join(f'--expect "{w}" "{c}"' for w, c in expect)
+        print(f"already_passes: {'; '.join(f'`{c}` ({w})' for w, c in green)} passes before any code is written, so it doesn't "
+              f"test the new behaviour: make it fail first, then: fium done --start {retry}")
         return 1
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect]}))
@@ -174,7 +184,7 @@ def start(repo, sha, expect=(), print=print):
     rows = [r for r in how_we_know(goals) if r["kind"] == "live"]
     f, have = live_before(repo, sha)
     if have:
-        print(f"fium done --start: this change's before was read at {have['at']}; delete {f} to read it again")
+        print(f"before_read: this change's before was read at {have['at']}; delete {f} to read it again")
         return 1
     raw = {r["cmd"]: execute(r["cmd"], repo) for r in rows}
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -254,11 +264,12 @@ def looked(repo, sha):
 
 def look(repo, sha, notes):
     f, have = looked(repo, sha)
-    by_hand = [r["metric"] for r in how_we_know((repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else "") if not r["cmd"]]
+    by_hand = [r["metric"] for r in how_we_know((repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else "")
+               if not r["cmd"] and r["kind"] != "blocked"]
     for words, saw in notes:
         rows = [m for m in by_hand if words.lower() in m.lower()]
         if len(rows) != 1 or not saw.strip():
-            sys.exit(f'fium done --by-hand "{words}": name one row checked by hand by words from its metric, then what you looked at. '
+            sys.exit(f'no_such_row: fium done --by-hand "{words}": name one row checked by hand by words from its metric, then what you looked at. '
                      f"The rows: {'; '.join(by_hand) or 'none'}")
         have[rows[0]] = {"saw": saw.strip(), "change": changed(repo, sha)}
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -337,7 +348,7 @@ def done(repo, sha, branch, costly=False, print=print):
     rows = how_we_know(goals)
     dirty = bool(git(repo, "status", "--porcelain").stdout.strip())
     # Read before any row runs: a bench may write into the tree.
-    now_change, saw, unseen = changed(repo, sha), looked(repo, sha)[1], []
+    now_change, saw, unseen, still_open = changed(repo, sha), looked(repo, sha)[1], [], []
     label = {}
     for r in rows:
         label.setdefault(r["cmd"], r["metric"])
@@ -408,9 +419,13 @@ def done(repo, sha, branch, costly=False, print=print):
             table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "not touched"})
             continue
         # Where the row's number came from; a base read back from an earlier done is kept, not measured again.
-        table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "by hand" if not c else
+        table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "blocked" if r["kind"] == "blocked" else "by hand" if not c else
                       "live" if r["kind"] == "live" or c in read else "not run" if c not in here else "new" if c in new_row else
                       "kept base" if kept.get(c) == have.get(c) else "measured now"})
+        if r["kind"] == "blocked":
+            print(f"       {r['by_hand']}")
+            still_open.append(r["metric"])
+            continue
         if not c:
             # A row nobody can run is satisfied only by what was looked at for this change, shown here (W6).
             s = saw.get(r["metric"])
@@ -547,9 +562,11 @@ def done(repo, sha, branch, costly=False, print=print):
         print(f"Couldn't measure: {', '.join(unmeasured)}. It isn't done until they run clean, or the user says they needn't.")
         if any(u.endswith("(live: no before)") for u in unmeasured):
             print("A live row's before is read once, when the plan is frozen: fium done --start.")
+    if still_open:
+        print(f"Blocked, not measured: {', '.join(still_open)}. Measure it with a Run command once something can.")
     if unseen:
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>". '
               "Or the user says it needn't.")
-    return {"unmet": unmet, "unseen": unseen, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
+    return {"unmet": unmet, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
             "other_model": other_model, "failed": failed, "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}}

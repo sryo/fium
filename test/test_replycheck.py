@@ -128,3 +128,17 @@ class Landing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Cli(unittest.TestCase):
+    def test_fium_replycheck_sends_a_reply_with_a_rule_id_back(self):
+        import subprocess, sys
+        from pathlib import Path
+        fium = Path(__file__).resolve().parent.parent / "fium"
+        with tempfile.TemporaryDirectory() as t:
+            run = lambda hook: subprocess.run([sys.executable, str(fium), "replycheck"], input=json.dumps(hook), capture_output=True,
+                                              text=True, cwd=t, env={**os.environ, "FIUM_HOME": t})
+            r = run({"last_assistant_message": "rule W4 applies", "cwd": t})
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(json.loads(r.stdout)["decision"], "block")
+            self.assertEqual(run({"last_assistant_message": "All set.", "cwd": t}).stdout, "")

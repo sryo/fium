@@ -49,7 +49,7 @@ elif [[ -f "$FIUM_DIR/SKILL.md" ]]; then
     echo "fium already at $FIUM_DIR (local, no git repo — skipping pull)..."
   fi
 elif [[ -e "$FIUM_DIR" ]]; then
-  echo "$FIUM_DIR exists but holds no fium. Move it or set FIUM_DIR." >&2
+  echo "not_fium: $FIUM_DIR exists but holds no fium. Move it, or set FIUM_DIR=<another dir> and run this again." >&2
   exit 1
 else
   echo "Cloning fium to $FIUM_DIR..."

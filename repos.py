@@ -58,7 +58,7 @@ def new(name):
     # The templates with NAME filled in, a git repo, and CLAUDE.md -> AGENTS.md (F1, F2). DESIGN.md is only for a UI.
     root = Path(name).resolve()
     if root.exists():
-        sys.exit(f"fium new: {root} exists; pick another name or bring it in with fium check")
+        sys.exit(f"already_exists: fium new: {root} exists; pick another name, or bring it in with `fium check {root}`")
     root.mkdir(parents=True)
     for src in [*(HOME / "templates").iterdir(), HOME / "LICENSE"]:
         if src.name != "DESIGN.md":
@@ -130,7 +130,7 @@ def status_main(a):
     if a.campaign:
         p = RUNS.parent / "campaigns" / f"{a.campaign}.json"
         if not p.exists():
-            sys.exit(f"fium status: no campaign at {p}; write {{\"repos\": {{repo: [branch, ...]}}}} there")
+            sys.exit(f"no_campaign: fium status: no campaign at {p}; write {{\"repos\": {{repo: [branch, ...]}}}} there")
         camp = json.load(open(p))["repos"]
     res = status(a.path, camp)
     if a.json:

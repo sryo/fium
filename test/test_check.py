@@ -329,12 +329,65 @@ Cosas.
         levels = set(re.findall(r'finding\("[A-Z]\d+", "(\w+)"', (FIUM.parent / "check.py").read_text()))
         self.assertEqual(levels, {"error", "warn"})
 
+    def test_s2_an_error_without_a_code_or_a_next_step_warns(self):
+        tool = ('import sys\n'
+                'if a:\n    sys.exit("something broke")\n'
+                'if b:\n    sys.exit(f"no_config: no {name}.toml found; write it from demo.example.toml")\n'
+                'if c:\n    raise SystemExit("bad_arg: missing")\n'
+                'if d:\n    sys.exit(f"stale_run: rerun it: `demo bench`"\n             f" or pass --force")\n'
+                'sys.exit(1)\n')
+        make(self.root, **{"tool.py": tool, "web/app.js": 'console.error("bad input");\nconsole.error("bad_input: pass --in <file>");\n'
+                           'throw new Error("caught inside, never seen by an agent");\n', "test/test_tool.py": 'sys.exit("whatever")\n'})
+        code, f = check(self.root)
+        self.assertEqual(code, 0, "precision is low, so it warns")
+        hits = [x for x in f if x["rule"] == "S2"]
+        self.assertEqual(len(hits), 1, "one finding per repo, so a big repo doesn't drown the rest")
+        self.assertEqual(hits[0]["level"], "warn")
+        self.assertIn("3 errors in 2 files", hits[0]["msg"], "tests and throws are left out")
+        self.assertIn("tool.py:3", hits[0]["msg"], "the first one, by line")
+        self.assertIn("something broke", hits[0]["msg"])
+        self.assertIn("code", hits[0]["fix"])
+
+    def test_g2_every_command_the_cli_or_readme_promises_is_measured_or_says_why_not(self):
+        cli = ("#!/usr/bin/env python3\nimport argparse\nap = argparse.ArgumentParser(prog='demo')\nsub = ap.add_subparsers()\n"
+               "for c in ('run', 'stop', 'serve'):\n    sub.add_parser(c, help=c + ' it')\nap.parse_args()\n")
+        readme = README.replace("## Use\nRun it.", "## Use\n```bash\ndemo run\n```\nThen `demo stop`, or `demo tidy` to clean up.")
+        goals = GOALS.replace("`make bench` |", "`./demo run --bench` |\n| 1 | `demo serve` answers | manual | blocked: needs a port CI lacks |")
+        make(self.root, **{"demo": cli, "README.md": readme, "GOALS.md": goals, "test/test_demo.py": 'run(["demo", "stop"])\n'})
+        os.chmod(self.root / "demo", 0o755)
+        code, f = check(self.root)
+        hits = [x for x in f if x["rule"] == "G2"]
+        self.assertEqual(len(hits), 1, hits)
+        self.assertEqual(hits[0]["level"], "warn")
+        self.assertIn("demo stop", hits[0]["msg"], "a test no row runs measures nothing")
+        self.assertIn("demo tidy", hits[0]["msg"], "the README's usage promises it too")
+        for ok in ("demo run", "demo serve"):
+            self.assertNotIn(ok, hits[0]["msg"])
+        self.assertIn("blocked:", hits[0]["fix"])
+        (self.root / "GOALS.md").write_text(goals.replace("| 1 | p50", "| 1 | `demo stop` time, `demo tidy` | `x` | `make other` |\n| 1 | p50"))
+        hit = next(x for x in check(self.root)[1] if x["rule"] == "G2")
+        self.assertIn("demo stop", hit["msg"], "named in a Metric cell, run by nothing")
+        (self.root / "GOALS.md").write_text(goals.replace("| 1 | `demo serve`", "| 1 | tests passing | `test/` | `python3 -m unittest discover -s test` |\n"
+                                                                    "| 1 | `demo tidy` | manual | blocked: not built yet |\n| 1 | `demo serve`"))
+        self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], "a test a row runs counts")
+
+    def test_g2_fiums_own_commands_are_each_measured(self):
+        _, f = check(ROOT)
+        self.assertEqual([x for x in f if x["rule"] == "G2"], [])
+
+    def test_s2_fiums_own_errors_say_what_to_do_next(self):
+        _, f = check(ROOT)
+        self.assertEqual([x for x in f if x["rule"] == "S2"], [])
+
     def test_check_all_leaves_the_repo_as_it_was(self):
-        make(self.root, **{"bench/checks": "true\n"})
+        cli = "#!/usr/bin/env python3\nimport argparse, helper\nargparse.ArgumentParser().add_subparsers().add_parser('go')\n"
+        make(self.root, **{"bench/checks": "true\n", "demo": cli, "helper.py": "x = 1\n"})
+        os.chmod(self.root / "demo", 0o755)
         g = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, text=True, check=True).stdout
         g("init", "-q", "-b", "main"); g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start")
         before = g("rev-parse", "HEAD"), g("status", "--porcelain", "--ignored")
-        subprocess.run([sys.executable, str(FIUM), "check", "--all", self.tmp.name], capture_output=True)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        subprocess.run([sys.executable, str(FIUM), "check", "--all", self.tmp.name], capture_output=True, env=env)
         self.assertEqual((g("rev-parse", "HEAD"), g("status", "--porcelain", "--ignored")), before)
 
     def test_agents_md_needs_no_test_heading(self):

@@ -1,5 +1,5 @@
 """fium check: a project against the ✓ rules in RULES.md. Each finding cites a rule id."""
-import re, subprocess
+import os, re, subprocess
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -80,10 +80,82 @@ def check_goals(root):
             elif run is not None and not (cells[run] if len(cells) > run else ""):
                 out.append(finding("G2", "warn", "GOALS.md", f"row without a Run cell: {r.strip()}",
                                    "`the command`, live: `a command on live state`, or by hand"))
+        out += check_promises(root, table, run)
     elif goals:
         out.append(finding("G2", "error", "GOALS.md", "no metrics table after the goals",
                            "add one: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
     return out
+
+
+USAGE = re.compile(r"^(#{2,3}) (?:use|usage|uso|using|how to use|commands|comandos)\b.*$", re.I | re.M)
+TEST_RUN = re.compile(r"unittest|pytest|node --test|npm (?:run )?test|go test|cargo test|make test|bun test|vitest|jest")
+
+
+def shebang(p):
+    # Read two bytes, not the whole file: an extensionless file may be a large binary.
+    with open(p, "rb") as f:
+        return f.read(2) == b"#!"
+
+
+def cli_entries(root):
+    # Subcommands a CLI at the repo's root lists in its --help. Only a script that parses arguments is asked: running
+    # one that ignores --help would do whatever it does.
+    out = set()
+    for p in sorted(root.iterdir()):
+        if not (p.is_file() and os.access(p, os.X_OK)) or p.suffix not in ("", ".py", ".js", ".mjs"):
+            continue
+        if not shebang(p):
+            continue
+        text = p.read_text(errors="ignore")
+        if not re.search(r"argparse|add_parser|commander|yargs|\bclick\b|--help", text):
+            continue
+        try:
+            # A Python CLI would leave __pycache__ in the repo; a check never writes there.
+            r = subprocess.run([str(p), "--help"], cwd=root, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        subs = re.search(r"\{([\w-]+(?:,[\w-]+)+)\}", r.stdout)
+        out |= {f"{p.name} {s}" for s in subs[1].split(",")} if subs else set()
+    return out
+
+
+def readme_entries(root):
+    # Commands the README's usage section shows: lines of its code blocks, and inline code that reads like a command.
+    p = root / "README.md"
+    text = p.read_text() if p.exists() else ""
+    out = set()
+    for m in USAGE.finditer(text):
+        end = re.compile(rf"^#{{1,{len(m[1])}}} ", re.M).search(text, m.end())
+        body = text[m.end():end.start() if end else len(text)]
+        blocks = re.findall(r"```\w*\n(.*?)```", body, re.S)
+        cmds = [l for b in blocks for l in b.splitlines()] + re.findall(r"(?<!`)`([a-z][\w.-]* [^`]+)`", re.sub(r"```.*?```", "", body, flags=re.S))
+        for c in cmds:
+            words = c.strip().removeprefix("$ ").removeprefix("./").split()
+            if words and re.fullmatch(r"[a-z][\w.-]*", words[0]):
+                out.add(" ".join(words[:2]) if len(words) > 1 and re.fullmatch(r"[a-z][\w-]*", words[1]) else words[0])
+    return out
+
+
+def check_promises(root, table, run):
+    # G2: each entry point the repo promises runs in a Run cell, or in a test a Run cell runs, or a row names it and
+    # says blocked: and why. A mention elsewhere in a row measures nothing.
+    entries = cli_entries(root) | readme_entries(root)
+    if not entries or run is None:
+        return []
+    cells = [[c.strip() for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] for r in table[2:]]
+    runs = [c[run] if len(c) > run else "" for c in cells]
+    text = "\n".join(runs + [r for r, x in zip(table[2:], runs) if x.lower().startswith("blocked:")]).lower()
+    tests = ""
+    if TEST_RUN.search("\n".join(runs)):
+        tests = "".join(t for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if {"test", "tests"} & set(Path(n).parts) or "test" in Path(n).name)
+    missing = sorted(e for e in entries if e.lower() not in text and not (
+        " " in e and re.search(rf"""["']{re.escape(e.split()[1])}["']|\b{re.escape(e)}\b""", tests)))
+    if not missing:
+        return []
+    return [finding("G2", "warn", "GOALS.md", "promised but measured nowhere: " + ", ".join(f"`{e}`" for e in missing),
+                    "add a How we know row whose Run cell runs it (or runs the tests that do), or a row naming it with Run "
+                    "`blocked: <why it can't be measured yet>`")]
 
 
 def repo_name(root):
@@ -131,6 +203,60 @@ def check_agent_docs(root):
             out.append(finding("K3", "warn", "AGENTS.md", "doesn't say a change is judged with fium done",
                                "add where it says how to test: a change is done when `fium done` says so"))
     return out
+
+
+def code_files(root, skip=None):
+    # The repo's own code, tests, docs and vendored code left out unless skip says otherwise; a file with no extension
+    # counts when it has a shebang.
+    skip = SKIP_DIRS if skip is None else skip
+    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
+    names = ls.stdout.splitlines() if not ls.returncode else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
+    for n in names:
+        p = root / n
+        if Path(n).suffix in CODE_EXT and not skip & set(Path(n).parts) and p.is_file() and not p.is_symlink() and (Path(n).suffix or shebang(p)):
+            yield n, p.read_text(errors="ignore")
+
+
+# Where a tool stops with a message: Python's exits, JS's console.error, Go's log.Fatal, a shell's echo to stderr. A
+# throw is left out: most are caught inside and never reach an agent.
+EXITS = re.compile(r"\b(?:sys\.exit|SystemExit|console\.error|log\.Fatalf?)\(|^\s*echo\b(?=.*>&2)", re.M)
+LITERAL = re.compile(r"""[fr]?(["'`])((?:\\.|(?!\1).)*)\1""")
+# A stable code, then a colon: no_config, stale_tab.
+ERROR_CODE = re.compile(r"\s*[a-z][a-z0-9]*(?:_[a-z0-9]+)+:")
+# The next step: a command in backticks, a flag, a path or a file, or a verb that says what to do.
+REMEDY = re.compile(r"`[^`]+`|(?<![\w-])--[a-z]|\w/[\w.*<>-]|\.(?:py|js|ts|json|md|sh|toml|ya?ml|txt)\b|"
+                    r"\b(?:run|rerun|pass|add|write|delete|set|install|commit|revert|use|fix|create|open|put|name|start|measure)\b", re.I)
+
+
+def error_messages(text):
+    # (line, message) for each place that stops with a string; a bare exit code says nothing, so it's skipped.
+    for m in EXITS.finditer(text):
+        if m[0].lstrip().startswith("echo"):
+            stmt = text[m.start():text.find("\n", m.start())]
+        else:
+            depth, i = 1, m.end()
+            while depth and i < min(len(text), m.end() + 800):
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                i += 1
+            stmt = text[m.end():i]
+        # Only a message counts: an exit whose argument opens with a string, not a computed exit code.
+        stmt = stmt.lstrip()[4:] if stmt.lstrip().startswith("echo") else stmt
+        parts = [p[2] for p in LITERAL.finditer(stmt)]
+        if parts and LITERAL.match(stmt.lstrip()):
+            yield text.count("\n", 0, m.start()) + 1, "".join(parts)
+
+
+def check_errors(root):
+    # S2: an agent reads a tool's error and goes on alone only if it says which error it is and what to do next.
+    bad = [(name, n, msg) for name, text in code_files(root) for n, msg in error_messages(text) if not (ERROR_CODE.match(msg) and REMEDY.search(msg))]
+    if not bad:
+        return []
+    name, n, msg = bad[0]
+    files = len({b[0] for b in bad})
+    return [finding("S2", "warn", name, f"{len(bad)} error{'s' if len(bad) > 1 else ''} in {files} file{'s' if files > 1 else ''} without a code "
+                                        f"or a next step, first at {name}:{n}: {msg[:80]!r}",
+                    "start each with a snake_case code and give the exact command or path that fixes it, "
+                    "like 'no_goals: GOALS.md is missing; copy templates/GOALS.md'")]
 
 
 def own_checks(root):
@@ -221,5 +347,5 @@ def check_quiet(root):
 
 def check(root):
     root = Path(root).resolve()
-    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root)
+    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root) + check_errors(root)
 

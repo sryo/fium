@@ -114,10 +114,10 @@ def parse_caps(text):
             continue
         e = CAP_ENTRY.fullmatch(val) if eq else None
         if not e or e.group(1) not in ("hard", "ask", "free"):
-            sys.exit(f"Caps: {tok!r} isn't kind=level; the level is hard, ask or free, like `all=ask bytes=ask+10% t.js*=hard`")
+            sys.exit(f"bad_caps: Caps: {tok!r} isn't kind=level; the level is hard, ask or free: write it like `all=ask bytes=ask+10% t.js*=hard` in GOALS.md")
         level, n, pct = e.groups()
         if n and level != "ask":
-            sys.exit(f"Caps: {tok!r}: only ask takes a margin (ask+10% or ask+200)")
+            sys.exit(f"bad_caps: Caps: {tok!r}: only ask takes a margin; write it in GOALS.md as `ask+10%` or `ask+200`")
         out.append((key, (level, float(n) / 100 if n and pct else 0, float(n) if n and not pct else 0)))
     return out
 
@@ -266,7 +266,7 @@ def find_run(rev, repo):
     sha = git(repo, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}").stdout.strip() or rev
     hits = sorted(runs_dir(repo).glob(f"{sha}*.json")) if re.fullmatch(r"[0-9a-f]{4,40}", sha) else []
     if not hits:
-        sys.exit(f"fium: {rev} is neither a run file nor a commit with a run in {runs_dir(repo)}; run the bench on it, or pass the file")
+        sys.exit(f"no_run: {rev} is neither a run file nor a commit with a run in {runs_dir(repo)}; run the bench on it, or pass the file")
     return str(hits[0])
 
 
