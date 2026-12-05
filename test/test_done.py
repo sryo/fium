@@ -437,13 +437,13 @@ class Done(unittest.TestCase):
         code, out = self.bare("--start", "--expect", "empty input parses", "test -f ok.txt")
         self.assertEqual(code, 0, "nothing was kept, so a red test can start it\n" + out)
 
-    def test_g2_a_blocked_row_stays_open_even_when_nothing_changed(self):
+    def test_g2_a_blocked_row_is_listed_but_never_holds_done(self):
         self.base(**{"GOALS.md": GOALS.replace("\nCaps:", "| 3 | export | `demo export` | blocked: needs the vendor's sandbox |\n\nCaps:")})
         self.bare("--start")
         code, v = self.json("--costly", "--by-hand", "screens", "looked")
-        self.assertEqual(code, 3, "the user decides whether a promise nobody can measure yet may wait")
-        self.assertIn(("blocked, not measured", "Looks right", "export", "user"),
-                      {(h["state"], h["goal"], h["row"], h["whose"]) for h in v["holds"]})
+        self.assertEqual(code, 0, "a promise nobody can measure yet never waits on the user")
+        self.assertFalse(v["holds"], v["holds"])
+        self.assertIn(("Looks right", "export", "blocked"), {(r["goal"], r["row"], r["from"]) for r in v["rows"]})
         code, out = self.done("--costly")
         self.assertIn("blocked: needs the vendor's sandbox", out)
         self.assertIn("Blocked, not measured: export", out)
