@@ -217,8 +217,9 @@ def code_files(root, skip=None):
             yield n, p.read_text(errors="ignore")
 
 
-# Where a tool stops with a message: Python's exits, JS's throws and console.error, Go's log.Fatal, a shell's echo to stderr.
-EXITS = re.compile(r"\b(?:sys\.exit|SystemExit|throw new \w*Error|console\.error|log\.Fatalf?)\(|^\s*echo\b(?=.*>&2)", re.M)
+# Where a tool stops with a message: Python's exits, JS's console.error, Go's log.Fatal, a shell's echo to stderr. A
+# throw is left out: most are caught inside and never reach an agent.
+EXITS = re.compile(r"\b(?:sys\.exit|SystemExit|console\.error|log\.Fatalf?)\(|^\s*echo\b(?=.*>&2)", re.M)
 LITERAL = re.compile(r"""[fr]?(["'`])((?:\\.|(?!\1).)*)\1""")
 # A stable code, then a colon: no_config, stale_tab.
 ERROR_CODE = re.compile(r"\s*[a-z][a-z0-9]*(?:_[a-z0-9]+)+:")
@@ -247,16 +248,15 @@ def error_messages(text):
 
 def check_errors(root):
     # S2: an agent reads a tool's error and goes on alone only if it says which error it is and what to do next.
-    out = []
-    for name, text in code_files(root):
-        bad = [(n, msg) for n, msg in error_messages(text) if not (ERROR_CODE.match(msg) and REMEDY.search(msg))]
-        if bad:
-            n, msg = bad[0]
-            out.append(finding("S2", "warn", name, f"{len(bad)} error{'s' if len(bad) > 1 else ''} without a code or a next step, "
-                                                   f"first at {name}:{n}: {msg[:80]!r}",
-                               "start each with a snake_case code and give the exact command or path that fixes it, "
-                               "like 'no_goals: GOALS.md is missing; copy templates/GOALS.md'"))
-    return out
+    bad = [(name, n, msg) for name, text in code_files(root) for n, msg in error_messages(text) if not (ERROR_CODE.match(msg) and REMEDY.search(msg))]
+    if not bad:
+        return []
+    name, n, msg = bad[0]
+    files = len({b[0] for b in bad})
+    return [finding("S2", "warn", name, f"{len(bad)} error{'s' if len(bad) > 1 else ''} in {files} file{'s' if files > 1 else ''} without a code "
+                                        f"or a next step, first at {name}:{n}: {msg[:80]!r}",
+                    "start each with a snake_case code and give the exact command or path that fixes it, "
+                    "like 'no_goals: GOALS.md is missing; copy templates/GOALS.md'")]
 
 
 def own_checks(root):

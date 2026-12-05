@@ -336,18 +336,17 @@ Cosas.
                 'if c:\n    raise SystemExit("bad_arg: missing")\n'
                 'if d:\n    sys.exit(f"stale_run: rerun it: `demo bench`"\n             f" or pass --force")\n'
                 'sys.exit(1)\n')
-        make(self.root, **{"tool.py": tool, "web/app.js": 'throw new Error("bad input");\nthrow new Error("bad_input: pass --in <file>");\n',
-                           "test/test_tool.py": 'sys.exit("whatever")\n'})
+        make(self.root, **{"tool.py": tool, "web/app.js": 'console.error("bad input");\nconsole.error("bad_input: pass --in <file>");\n'
+                           'throw new Error("caught inside, never seen by an agent");\n', "test/test_tool.py": 'sys.exit("whatever")\n'})
         code, f = check(self.root)
         self.assertEqual(code, 0, "precision is low, so it warns")
-        hits = {x["file"]: x for x in f if x["rule"] == "S2"}
-        self.assertEqual(set(hits), {"tool.py", "web/app.js"}, "tests are left out")
-        self.assertIn("2 errors", hits["tool.py"]["msg"])
-        self.assertIn("tool.py:3", hits["tool.py"]["msg"], "the first one, by line")
-        self.assertIn("something broke", hits["tool.py"]["msg"])
-        self.assertIn("1 error ", hits["web/app.js"]["msg"])
-        self.assertEqual(hits["tool.py"]["level"], "warn")
-        self.assertIn("code", hits["tool.py"]["fix"])
+        hits = [x for x in f if x["rule"] == "S2"]
+        self.assertEqual(len(hits), 1, "one finding per repo, so a big repo doesn't drown the rest")
+        self.assertEqual(hits[0]["level"], "warn")
+        self.assertIn("3 errors in 2 files", hits[0]["msg"], "tests and throws are left out")
+        self.assertIn("tool.py:3", hits[0]["msg"], "the first one, by line")
+        self.assertIn("something broke", hits[0]["msg"])
+        self.assertIn("code", hits[0]["fix"])
 
     def test_g2_every_command_the_cli_or_readme_promises_is_measured_or_says_why_not(self):
         cli = ("#!/usr/bin/env python3\nimport argparse\nap = argparse.ArgumentParser(prog='demo')\nsub = ap.add_subparsers()\n"
