@@ -285,9 +285,20 @@ CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".swift", ".go", ".rs", 
 SKIP_DIRS = {".git", "node_modules", "test", "tests", "docs", ".build", "dist", "build", "vendor"}
 
 
-def repos_under(base):
+def repos_under(base, depth=3):
+    # Repos sit under base or inside folders that group them, like an organization's. A repo's own insides aren't searched.
     # A hidden folder is never one of the user's repos: it's a copy, like the base fium done checks out beside a repo.
-    return sorted({d.resolve() for d in Path(base).expanduser().iterdir() if (d / ".git").exists() and not d.name.startswith(".")})
+    found = set()
+    def walk(d, left):
+        for c in d.iterdir():
+            if c.name.startswith(".") or c.name in SKIP_DIRS or not c.is_dir():
+                continue
+            if (c / ".git").exists():
+                found.add(c.resolve())
+            elif left > 1:
+                walk(c, left - 1)
+    walk(Path(base).expanduser(), depth)
+    return sorted(found)
 
 
 def git(repo, *a):

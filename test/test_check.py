@@ -245,6 +245,24 @@ Cosas.
         self.assertEqual(run("survey")["repos"], 1)
         self.assertEqual(list(run("status")), ["demo"])
 
+    def test_all_finds_repos_inside_a_folder_that_groups_them(self):
+        # ~/Documents/achalapp/ holds an organization's repos; a repo's own insides are never searched.
+        make(self.root)
+        subprocess.run(["git", "init", "-q", str(self.root)])
+        org = Path(self.tmp.name) / "org"
+        for name in ("second", "third"):
+            (org / name).mkdir(parents=True)
+            make(org / name)
+            subprocess.run(["git", "init", "-q", str(org / name)])
+        inside = self.root / "nested"
+        inside.mkdir()
+        make(inside)
+        subprocess.run(["git", "init", "-q", str(inside)])
+        run = lambda *cmd: json.loads(subprocess.run([sys.executable, str(FIUM), *cmd, "--json", self.tmp.name], capture_output=True, text=True).stdout)
+        self.assertEqual(sorted(run("check", "--all")), ["demo", "second", "third"])
+        self.assertEqual(run("survey")["repos"], 3)
+        self.assertEqual(sorted(run("status")), ["demo", "second", "third"])
+
     def test_all_runs_the_repos_checks_at_once(self):
         # Each repo's check waits for the other's flag: one at a time, the first gives up; at once, both pass.
         wait = "sh -c 'touch ../{me}.flag; for i in $(seq 100); do [ -f ../{other}.flag ] && exit 0; sleep 0.1; done; exit 1'\n"
