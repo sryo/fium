@@ -400,6 +400,21 @@ def done(repo, sha, branch, costly=False, print=print):
     # Each row shows under its goal's name from the Goals list, so nobody has to look a number up.
     titles = dict(re.findall(r"^(\d+)\.\s+\*\*(.+?)\.?\*\*", metrics_table(goals)[0], re.M))
     shown = None
+    # A number a row moved to a command of its own (L5), or a bare number its command now names in a run file, is the
+    # same number, judged where it is now, not missing.
+    was_named = {n for c in cmds for n in base[c]["metrics"]}
+    for c in cmds:
+        b, h = base[c], here[c]
+        named_now = [n for n in h["metrics"] if n not in was_named and n != "tests passing"]
+        if label[c] in b["metrics"] and label[c] not in h["metrics"] and len(named_now) == 1:
+            b["metrics"][named_now[0]] = b["metrics"].pop(label[c])
+    for c in cmds:
+        for n in [n for n in base[c]["metrics"] if n not in here[c]["metrics"]]:
+            to = next((d for d in cmds if d != c and n in here[d]["metrics"] and n not in base[d]["metrics"]), None)
+            if to:
+                base[to]["metrics"][n] = base[c]["metrics"].pop(n)
+                if n in base[c]["limits"]:
+                    base[to]["limits"] = {**base[to]["limits"], n: base[c]["limits"][n]}
     # A command's metrics show under the row whose Where names them, else whose text does, else its first row.
     owner = {}
     for c in cmds:

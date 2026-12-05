@@ -138,6 +138,24 @@ class Done(unittest.TestCase):
         self.assertTrue((self.d / "ran-l.txt").exists(), "a change to its file runs it\n" + out)
         self.assertIn("log lines", out)
 
+    def test_l5_a_number_moved_to_its_own_command_is_the_same_number(self):
+        # Splitting a slow row out of a shared bench (so it can run only when its files change) moves no number.
+        self.bare("--start")
+        self.write(**{"r.py": R.replace(', "extra": 1', ""), "x.py": R.replace('{"rules": 3, "size": 9, "extra": 1}', '{"extra": 1}'),
+                      "GOALS.md": GOALS.replace("| 7 | size |", "| 7 | extra | `x.py` extra | `python3 x.py` |\n| 7 | size |")})
+        code, out = self.done("--costly")
+        self.assertNotIn("missing", out)
+        self.assertIn("same  extra: 1", out)
+        self.assertEqual(code, 0, out)
+
+    def test_l5_a_bare_number_now_in_a_run_file_is_the_same_number(self):
+        self.bare("--start")
+        self.write(**{"m.py": 'import json; json.dump({"metrics": {"answer_ms": {"dir": "lower", "kind": "count", "samples": [5]}}}, open("m.json", "w")); print("m.json")'})
+        code, out = self.done("--costly")
+        self.assertNotIn("missing", out)
+        self.assertIn("same  answer_ms: 5", out)
+        self.assertEqual(code, 0, out)
+
     def test_the_verdict_is_saved_whatever_the_output_is_piped_into(self):
         # A turn-end check reads it when the agent read only part of what fium done printed.
         from done import saved_verdict
