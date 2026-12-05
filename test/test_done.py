@@ -148,6 +148,16 @@ class Done(unittest.TestCase):
         self.assertIn("same  extra: 1", out)
         self.assertEqual(code, 0, out)
 
+    def test_l5_a_number_moved_into_a_command_that_printed_it_bare_is_the_same_number(self):
+        self.write(**{"x.py": "print(1)"}); self.git("add", "x.py")
+        self.base(**{"x.py": "print(1)", "GOALS.md": GOALS.replace("| 7 | size |", "| 7 | extra | `x.py` | `python3 x.py` |\n| 7 | size |")})
+        self.bare("--start")
+        self.write(**{"r.py": R.replace(', "extra": 1', ""), "x.py": R.replace('{"rules": 3, "size": 9, "extra": 1}', '{"extra": 1}')})
+        code, out = self.done("--costly")
+        self.assertNotIn("missing", out)
+        self.assertIn("same  extra: 1", out)
+        self.assertEqual(code, 0, out)
+
     def test_l5_a_bare_number_now_in_a_run_file_is_the_same_number(self):
         self.bare("--start")
         self.write(**{"m.py": 'import json; json.dump({"metrics": {"answer_ms": {"dir": "lower", "kind": "count", "samples": [5]}}}, open("m.json", "w")); print("m.json")'})
