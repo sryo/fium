@@ -327,12 +327,19 @@ PLAYS = {".sh": re.compile(r"^\s*" + PLAY, re.M), "": re.compile(r"""\b(?:exec\w
 
 def check_quiet(root):
     # L5: a test or bench is never heard. A browser it drives starts with its pages' sounds silenced; it plays nothing itself.
-    files = [f for f in root.rglob("*") if f.is_file() and f.suffix in CODE_EXT | {".html"} and f.stat().st_size < 500_000
-             and not ({".git", "node_modules", "dist", "build", ".build", "vendor"} & set(f.relative_to(root).parts))]
+    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
+    listed = map(root.joinpath, ls.stdout.splitlines()) if ls.returncode == 0 else (f for f in root.rglob("*") if ".git" not in f.parts)
+    files = [f for f in listed if f.suffix in CODE_EXT | {".html"} and f.is_file() and f.stat().st_size < 500_000
+             and not ({"node_modules", "dist", "build", ".build", "vendor"} & set(f.relative_to(root).parts))]
     checks = lambda f: {"test", "tests", "bench"} & set(f.relative_to(root).parts)
     page = "\n".join(f.read_text(errors="ignore") for f in files if not checks(f))
     used = {name: quiet for name, (loud, quiet) in SOUNDS.items() if re.search(loud, page)}
     out = []
+    own = root / "bench" / "checks"
+    for line in own.read_text().splitlines() if own.is_file() else []:
+        if re.match(r"\s*(npm (run )?test|pytest|python3? -m (unittest|pytest)|node --test|make test)\b", line):
+            out.append(finding("L5", "warn", "bench/checks", f"{line.strip()} runs on every fium check --all, whatever changed",
+                               f"when <the globs it tests>: {line.strip()}"))
     for f in filter(checks, files):
         text, rel = f.read_text(errors="ignore"), str(f.relative_to(root))
         if PLAYS.get(f.suffix, PLAYS[""]).search(text):

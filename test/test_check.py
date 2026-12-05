@@ -298,6 +298,13 @@ Cosas.
         (self.root / "bench/util.ts").write_text(launch)
         self.assertNotIn("L5", rules(check(self.root)[1]), "pages that make no sound need nothing")
 
+    def test_l5_a_projects_whole_suite_in_its_checks_runs_only_when_its_code_changes(self):
+        # fium check --all runs every project's checks, so an ungated suite runs on any session's check.
+        make(self.root, **{"bench/checks": "npm test\n"})
+        self.assertIn("L5", rules(check(self.root)[1], "warn"))
+        (self.root / "bench/checks").write_text("when src/* test/*: npm test\n")
+        self.assertNotIn("L5", rules(check(self.root)[1]))
+
     def test_l5_a_test_never_plays_a_sound_on_the_mac(self):
         make(self.root, **{"test/t.sh": "afplay done.wav\n"})
         self.assertIn("L5", rules(check(self.root)[1], "error"))
