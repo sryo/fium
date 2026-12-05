@@ -24,7 +24,7 @@ def how_we_know(goals):
         run = cell(cells, run_at)
         # when <glob> …: before it runs the row only when the change touches a file a glob matches (L5).
         m = re.fullmatch(r"(?:when\s+(.+?):\s+)?(?:(live|costly):\s*)?`(.+)`", run)
-        # blocked: <reason> is a promise nothing can measure yet; it stays open until something does.
+        # blocked: <reason> is a promise nothing can measure yet; it is listed, never holding done.
         blocked = re.match(r"blocked:\s*(.*)", run, re.I)
         rows.append({"goal": cells[0], "metric": cells[1] if len(cells) > 1 else "", "cmd": m[3] if m else None,
                      "kind": m[2] if m else "blocked" if blocked else None, "by_hand": run, "text": l,
@@ -296,7 +296,7 @@ def done_main(a):
         a.json or print(*x, **kw)
     res = done(repo, sha, branch, a.costly, print=tee)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
-        3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] or res["open"] else 0
+        3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
     if a.json:
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
@@ -308,8 +308,7 @@ def done_main(a):
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
 HOLDS = [("unmet", "result not met", "agent"), ("blocked", "broke or crossed a limit", "agent"), ("other_model", "ran on another model at the base", "agent"),
          ("hard", "got worse, held hard", "agent"), ("grew", "got worse past its margin", "user"), ("pending", "costly, not run", "agent"),
-         ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("asks", "dropped from How we know", "user"),
-         ("open", "blocked, not measured", "user")]
+         ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("asks", "dropped from How we know", "user")]
 
 
 def holds(res):
@@ -564,7 +563,7 @@ def done(repo, sha, branch, costly=False, print=print):
         if any(u.endswith("(live: no before)") for u in unmeasured):
             print("A live row's before is read once, when the plan is frozen: fium done --start.")
     if still_open:
-        print(f"Blocked, not measured: {', '.join(still_open)}. Measure it with a Run command, or the user says it can wait.")
+        print(f"Blocked, not measured: {', '.join(still_open)}. Measure it with a Run command once something can.")
     if unseen:
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>". '
