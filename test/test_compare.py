@@ -124,6 +124,21 @@ class Compare(unittest.TestCase):
         self.assertEqual(self.compare(b, r)[1]["(env)"]["verdict"], "unstamped")
         self.assertNotIn("(env)", self.compare(r, r)[1], "a bench no agent runs has no env to judge")
 
+    def test_quality_limits_hold_for_every_sample_even_if_candidate_relaxes_them(self):
+        for direction, limit, bad in [('lower', 0, 1), ('higher', 1, 0)]:
+            b = self.write("b.json", {"q": metric([limit]*3, direction, "quality")}, limits={"q": limit})
+            for cap in (limit, bad):
+                r = self.write("r.json", {"q": metric([limit, bad, limit], direction, "quality")}, limits={"q": cap})
+                code, v = self.compare(b, r)
+                self.assertEqual((code, v["q"]["verdict"], v["q"]["run"]), (1, "limit", bad))
+
+    def test_new_limit_applies_even_before_its_first_baseline(self):
+        b = self.write("b.json", {})
+        r = self.write("r.json", {"q": metric([0, 1, 0], kind="quality")}, limits={"q": 0})
+        code, v = self.compare(b, r)
+        self.assertEqual(code, 1)
+        self.assertEqual(v["q"]["verdict"], "limit")
+
     def test_limit_is_never_crossed(self):
         b = self.write("b.json", {"bytes": metric([900], kind="bytes")}, limits={"bytes": 1000})
         r = self.write("r.json", {"bytes": metric([1100], kind="bytes")})

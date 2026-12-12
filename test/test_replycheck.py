@@ -63,6 +63,16 @@ NOT_DONE = "bundle_kb, loc got worse past its margin. Simplify it, or the user l
 
 class Landing(unittest.TestCase):
     # W3/K3: a change lands only once fium done says it can merge, or the user says it can.
+    def test_only_parse_the_current_turn_unless_a_result_needs_an_earlier_command(self):
+        from unittest.mock import patch
+        import replycheck
+        old = [entry("assistant", text("done"))] * 500
+        tail = [entry("user", text("check this")), use("d", "fium done"), res("d", NOT_DONE), use("p", "git push"), res("p", "")]
+        with patch.object(replycheck, "entry", wraps=replycheck.entry) as read:
+            self.assertIn("got worse", landed_unheard(old + tail))
+            self.assertEqual(read.call_count, len(tail))
+        self.assertIn("got worse", landed_unheard(old + [tail[1], tail[0]] + tail[2:]))
+
     def test_landing_after_a_not_done_verdict_is_sent_back(self):
         lines = [entry("user", text("build it")), use("d", "fium done | grep loc"), res("d", NOT_DONE),
                  use("p", "git push -q"), res("p", ""), entry("assistant", text("Pushed, done."))]
@@ -114,6 +124,22 @@ class Landing(unittest.TestCase):
                           "a question only the user can answer is a stop the contract allows")
         self.assertIsNone(verdict({"last_assistant_message": "All set.", "stop_hook_active": True}, IDS, left))
         self.assertIsNone(verdict({"last_assistant_message": "All set."}, IDS, lambda: []))
+
+    def test_hook_reads_the_tail_without_loading_the_whole_transcript(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.NamedTemporaryFile("w") as f:
+            hook = {"transcript_path": f.name, "last_assistant_message": "ok"}
+            self.assertIsNone(verdict(hook, IDS, lambda: []))
+            f.write(entry("user", text("go")) + "\r\n" + use("d", "fium done") + "\n")
+            f.write(res("d", NOT_DONE) + "\n" + use("p", "git push") + "\n" + res("p", "") + "\n")
+            f.flush()
+            with patch.object(Path, "read_text", side_effect=AssertionError("read entire file")):
+                self.assertIn("got worse", verdict(hook, IDS)["reason"])
+                del hook["last_assistant_message"]
+                f.write(entry("user", text("next")) + "\n" + entry("assistant", text("rule W4")))
+                f.flush()
+                self.assertIn("W4", verdict(hook, IDS, lambda: [])["reason"])
 
     def test_the_hook_blocks_once_with_what_fium_done_said(self):
         f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)

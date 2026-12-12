@@ -69,6 +69,39 @@ class Done(unittest.TestCase):
         r = subprocess.run([sys.executable, str(FIUM), "done", *args], capture_output=True, text=True, cwd=self.d)
         return r.returncode, r.stdout + r.stderr
 
+    def test_new_quality_metric_cannot_start_above_its_limit(self):
+        self.write(**{"r.py": R + """
+run = json.load(open("run.json"))
+run["limits"] = {"q": 0}
+run["metrics"]["q"] = {"kind": "quality", "samples": [0, 1, 0]}
+json.dump(run, open("run.json", "w"))
+"""})
+        code, out = self.done()
+        self.assertEqual(code, 1, out)
+        self.assertIn("limit  q", out)
+
+    def test_shared_live_probe_runs_once_per_phase(self):
+        probe = "echo fired >> calls && cat d.txt"
+        self.base(**{"GOALS.md": GOALS.replace("cat d.txt", probe).replace("costly: `python3 e.py`", "live: `" + probe + "`")})
+        self.done()
+        self.assertEqual((self.d / "calls").read_text().splitlines(), ["fired"])
+        (self.d / "calls").unlink()
+        self.bare("--start")
+        self.assertEqual((self.d / "calls").read_text().splitlines(), ["fired"])
+        self.done()
+        self.assertEqual((self.d / "calls").read_text().splitlines(), ["fired"] * 2)
+
+    def test_skip_live_leaves_live_rows_open_without_running_them(self):
+        self.base(**{"GOALS.md": GOALS.replace("cat d.txt", "touch live-ran && cat d.txt")})
+        self.bare("--start")
+        flag = self.d / "live-ran"
+        flag.unlink()
+        code, out = self.bare("--skip-live")
+        self.assertEqual(code, 3, out)
+        self.assertIn("data size (live skipped)", out)
+        self.assertIn("answer time", out)
+        self.assertFalse(flag.exists())
+
     def test_w6_a_by_hand_row_with_nothing_recorded_keeps_a_change_open(self):
         self.bare("--start")
         self.write(**{"m.py": "print(5)  # same number"})

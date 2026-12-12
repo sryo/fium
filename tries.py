@@ -46,18 +46,6 @@ def stalled(rows):
     return sum(r["status"] not in ("retest", "confirm", "review") for r in since[0 if looked is None else looked + 1:]), looked is not None
 
 
-def changes(repo, rows):
-    # What this attempt changed: the tree against the last keep, or HEAD when nothing was kept yet.
-    keeps = [r["commit"] for r in rows if r["status"] == "keep"]
-    out = git(repo, "diff", "--name-status", "--no-renames", keeps[-1] if keeps else "HEAD").stdout.splitlines()
-    return [tuple(l.split("\t", 1)) for l in out if "\t" in l]
-
-
-def judge_changed(repo, rows):
-    js = globs(repo, "judge", JUDGE)
-    return [f for st, f in changes(repo, rows) if st != "A" and any(fnmatch(f, g) for g in js)]
-
-
 CUTS = ("loc", "bytes", "count")
 
 
@@ -73,29 +61,25 @@ def outcome(res, target, cut=False):
         return "crash", f"{', '.join(res['failed'])} fails now"
     if res["blocked"] or res["hard"] or res["grew"] or res["other_model"]:
         return "discard", moved(res) or "ran on another model"
+    if res["unmet"] or res["unmeasured"] or res["asks"] or res["pending"] or res["unseen"]:
+        return "park", "required evidence or review missing"
     if any(v["verdict"] == "inconclusive" and (v["run"] > v["base"]) == (v.get("dir", "lower") == "lower") for v in vs.values()):
         # Too close to call and moved the wrong way: more reps before anything is decided.
         return "retest", moved(res)
     better = [n for n, v in vs.items() if v["verdict"] == "better"]
-    if any(vs[n]["kind"] in CUTS for n in better) or target in better:
+    if target in better or cut and any(vs[n]["kind"] in CUTS for n in better):
         return "keep", moved(res)
     if cut:
         return "park", "it cut what no number measures; measure it or leave it"
     return "discard", "nothing got better" + (f" ({target} is {vs[target]['verdict']})" if target in vs else "")
 
 
-def attempt(repo, rows, a):
-    if git(repo, "status", "--porcelain").stdout.strip():
-        sys.exit("not_committed: commit the attempt first, so it can be measured and reverted: `git commit -am \"<what it tries>\"`, then fium try again")
-    branch = base_branch(repo)
-    anchor = git(repo, "merge-base", branch, "HEAD").stdout.strip()
-    keeps = [r["commit"] for r in rows if r["status"] == "keep"]
-    base = keeps[-1] if keeps else anchor
+def attempt(repo, a, base, branch, anchor, changes):
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     if head == base:
         sys.exit("no_attempt: HEAD is the last keep; commit the attempt first (`git commit -am \"<what it tries>\"`), then fium try again")
     size = lambda rev, f: int(git(repo, "cat-file", "-s", f"{rev}:{f}").stdout.strip() or 0)
-    cut = sum(size("HEAD", f) - size(base, f) for f in git(repo, "diff", "--name-only", base, "HEAD").stdout.split()) < 0
+    cut = sum(size("HEAD", f) - size(base, f) for _, f in changes) < 0
     res = done(repo, base, branch, a.costly)
     status, reason = outcome(res, a.target, cut)
     if status == "keep" and anchor != base:
@@ -106,7 +90,7 @@ def attempt(repo, rows, a):
     if status == "keep" and res["raw"]:
         # An agent eval's lucky run is how a keep gets picked, so the numbers logged come from fresh reps.
         status = "confirm"
-    row = record(repo, a.idea, status, reason, target=a.target, base=base)
+    row = record(repo, a.idea, status, reason, target=a.target, base=base, cut=cut)
     print(f"{row['idea']}: {reason}")
     if status == "confirm":
         print("Measure it again before it counts: fium try --confirm --costly")
@@ -120,7 +104,7 @@ def confirm(repo, rows, a):
     if last.get("status") != "confirm" or last.get("commit") != head:
         sys.exit("nothing_to_confirm: HEAD isn't an attempt fium try marked confirm; run `fium try \"<idea>\"` on it first")
     res = done(repo, last["base"], base_branch(repo), True)
-    status, reason = outcome(res, last.get("target"))
+    status, reason = outcome(res, last.get("target"), last.get("cut", False))
     if status == "keep":
         cache = runs_dir(repo) / f"done-{head}.raw.json"
         have = json.loads(cache.read_text()) if cache.exists() else {}
@@ -140,13 +124,26 @@ def try_main(a):
     # Every worktree of a repo logs to one file, so each loop reads only the attempts made on its own branch.
     here = branch_of(repo)
     rows = [r for r in every if r.get("branch") == here]
-    judges = judge_changed(repo, rows)
+    if (a.confirm or a.idea and not a.record) and git(repo, "status", "--porcelain").stdout.strip():
+        sys.exit("not_committed: commit the attempt first, so it can be measured and reverted: `git commit -am \"<what it tries>\"`, then fium try again")
+    branch = base_branch(repo)
+    anchor = git(repo, "merge-base", branch, "HEAD").stdout.strip()
+    keeps = [r["commit"] for r in rows if r["status"] == "keep"]
+    base = keeps[-1] if keeps else anchor
+    # Check the same diff we measure, even before this branch has its first keep.
+    diff = git(repo, "diff", "--name-status", "-z", "--no-renames", base)
+    if not base or diff.returncode:
+        sys.exit("missing_base: cannot compare this attempt; run git log and check the last keep")
+    fields = iter(diff.stdout.split("\0"))
+    changes = list(zip(fields, fields))
+    js = globs(repo, "judge", JUDGE)
+    judges = [f for st, f in changes if f == "bench/judge" or st != "A" and any(fnmatch(f, g) for g in js)]
     if judges:
         sys.exit(f"judge_changed: this attempt changes the judge: {', '.join(judges)}. Revert it; an attempt can't change how it's judged (bench/judge).")
     if a.confirm:
         return confirm(repo, rows, a)
     if a.idea and not a.record:
-        return attempt(repo, rows, a)
+        return attempt(repo, a, base, branch, anchor, changes)
     if a.record:
         row = record(repo, a.idea or "", a.record, a.reason or "")
         return print(f"{row['status']}  {row['commit'][:7]}  {row['idea']}")
@@ -159,7 +156,7 @@ def try_main(a):
     if n >= STOP_AFTER:
         print(f"{n} in a row with no keep since the review: stop." if looked else f"{n} in a row with no keep: find what blocks it before "
               'trying more. Profile it and work out the best this design can reach, then log it: fium try "<what you found>" --record review')
-    mine = {f for _, f in changes(repo, rows)}
+    mine = {f for _, f in changes}
     # Another loop's drops still teach this one what failed on the same files.
     seen = [r for r in every if r["status"] in ("discard", "crash", "park") and mine & set(r.get("files", []))]
     if seen:

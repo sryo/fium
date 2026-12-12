@@ -21,7 +21,9 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="check a project against the ✓ rules in RULES.md; exit 1 on an error")
     c.add_argument("path", nargs="?", default=".")
-    c.add_argument("--all", action="store_true", help="check every git repo directly under path")
+    scope = c.add_mutually_exclusive_group()
+    scope.add_argument("--all", action="store_true", help="check all repos under path including their own checks")
+    scope.add_argument("--own", action="store_true", help="include only this project's bench/checks alongside the rules")
     c.add_argument("--json", action="store_true")
     sv = sub.add_parser("survey", help="report rule failures, template drift and rule citations across the repos under a folder")
     sv.add_argument("path", nargs="?", default="~/Documents")
@@ -39,6 +41,7 @@ def main():
                         epilog="exit 0: merge; 1: something broke or crossed a limit; 3: something grew or a by-hand row has nothing recorded, the user decides")
     dn.add_argument("--base", help="branch it merges into (default: main, else master)")
     dn.add_argument("--costly", action="store_true", help="also run the costly: rows (agent evals), at the base and here")
+    dn.add_argument("--skip-live", action="store_true", help="leave live rows visibly unmeasured without running them")
     dn.add_argument("--start", action="store_true", help="read the live: rows now as this change's before; run it when the plan is frozen")
     dn.add_argument("--timeout", type=int, default=3600, help="seconds a row's command may run before it is stopped (default 3600)")
     dn.add_argument("--expect", nargs=2, action="append", metavar=("RESULT", "CMD"),
@@ -94,7 +97,7 @@ def main():
         with ThreadPoolExecutor() as pool:
             res = dict(zip((d.name for d in repos), pool.map(lambda d: check(d) + own_checks(d), repos)))
     else:
-        res = check(base)
+        res = check(base) + (own_checks(base) if a.own else [])
     if a.json:
         print(json.dumps(res))
     else:

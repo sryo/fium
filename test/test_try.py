@@ -71,6 +71,11 @@ class Try(Repo):
         self.assertIn("Dropped before, touching what you changed", out)
         self.assertIn("turns 2 -> 4: the agent asked for the cut rule", out, "read why it went before trying it again")
 
+    def test_first_attempt_checks_the_judge_against_the_branch_point(self):
+        self.git("checkout", "-q", "-b", "fresh")
+        self.commit("weaken", **{"tests/eval/run.py": "pass\n"})
+        self.assertIn("judge_changed:", self.fium("first")[1])
+
     def test_an_attempt_may_add_to_the_judge_but_never_change_it(self):
         self.fium("baseline", "--record", "keep")
         (self.d / "tests/eval/scorers").mkdir(parents=True)
@@ -125,6 +130,20 @@ class Keep(Repo):
         self.assertEqual((code, last), (0, "keep"), out)
         self.assertIn("loc: 3 -> 2", out, "the reason is the numbers that moved")
         self.assertEqual(json.loads(self.log()[-1])["status"], "keep", "the attempt is logged")
+
+    def test_addition_needs_its_target_even_when_calls_fall(self):
+        code, last, out = self.attempt("speed", "--target", "ms", **{"SKILL.md": "more guidance", "calls.txt": "8"})
+        self.assertEqual((code, last), (1, "discard"), out)
+
+    def test_new_judge_list_cannot_exempt_the_changed_scorer(self):
+        code, last, out = self.attempt("exempt", **{"bench/judge": "!defaults\n", "tests/eval/run.py": "changed", "tool.py": "a\n"})
+        self.assertIn("changes the judge", out)
+
+    def test_single_failure_blocks_a_faster_candidate(self):
+        self.commit("limit", **{"r.py": BENCH.replace('{"metrics": {', '{"limits":{"q":0},"metrics":{"q":m("quality",json.load(open("q"))),'), "q":"[0,0,0]"})
+        self.fium("limit", "--record", "keep")
+        code, last, out = self.attempt("speed", "--target", "calls", **{"q":"[0,1,0]", "calls.txt":"7"})
+        self.assertEqual((code, last), (1, "discard"), out)
 
     def test_an_addition_that_improves_nothing_is_dropped(self):
         code, last, out = self.attempt("add a line", **{"tool.py": "a\nb\nc\nd\n", "calls.txt": "10"})
@@ -201,13 +220,21 @@ class Confirm(Repo):
         super().setUp()
         self.count = Path(self.tmp.name) / "count"
         self.commit("bench", **{"GOALS.md": GOALS + "| 1 | tokens per task | eval | costly: `python3 e.py` |\n", "r.py": BENCH,
-                                "e.py": EVAL, "tool.py": "a\nb\nc\n", "calls.txt": "10", "ms.txt": "[100, 100, 100]"})
+                                "e.py": EVAL, ".gitignore": "run.json\n", "tool.py": "a\nb\nc\n", "calls.txt": "10", "ms.txt": "[100, 100, 100]"})
         self.git("checkout", "-q", "-b", "loop")
         self.fium("baseline", "--record", "keep")
 
     def live(self, *args, tokens="100"):
         code, out = self.fium(*args, "--costly", COUNT=str(self.count), TOKENS=tokens, HERE=os.path.realpath(self.d))
         return code, out.strip().splitlines()[-1], out
+
+    def test_confirmation_measures_only_the_committed_candidate(self):
+        self.commit("cut", **{"tool.py": "a\nb\n"})
+        self.assertEqual(self.live("cut")[1], "confirm")
+        before = self.count.read_text()
+        (self.d / "tool.py").write_text("a\n")
+        self.assertIn("not_committed:", self.live("--confirm")[2])
+        self.assertEqual(self.count.read_text(), before)
 
     def test_a_live_keep_holds_only_if_fresh_reps_agree(self):
         self.commit("cut", **{"tool.py": "a\nb\n"})

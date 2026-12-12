@@ -4,7 +4,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 from check import CODE_EXT, SKIP_DIRS, base_branch, columns, git, metrics_table
-from compare import DEFAULT_REL, NOISY, cap_for, cap_overrides, caps_line, change, env_row, globs, judge, noise_file, old_caps, parse_caps, runs_dir
+from compare import DEFAULT_REL, NOISY, cap_for, cap_overrides, caps_line, change, env_row, globs, judge, new_limits, noise_file, old_caps, parse_caps, runs_dir
 
 
 def how_we_know(goals):
@@ -186,7 +186,7 @@ def start(repo, sha, expect=(), print=print):
     if have:
         print(f"before_read: this change's before was read at {have['at']}; delete {f} to read it again")
         return 1
-    raw = {r["cmd"]: execute(r["cmd"], repo) for r in rows}
+    raw = {c: execute(c, repo) for c in dict.fromkeys(r["cmd"] for r in rows)}
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "raw": raw}))
     print(f"fium done --start: before of {len(rows)} live rows, against {sha[:7]}")
@@ -285,6 +285,8 @@ def done_main(a):
     TIMEOUT = a.timeout
     repo = Path(git(".", "rev-parse", "--show-toplevel").stdout.strip() or ".").resolve()
     branch = base_branch(repo, a.base)
+    if a.start and a.skip_live:
+        sys.exit("bad_args: --start measures live rows; run done --skip-live without --start")
     if a.start:
         sys.exit(start(repo, git(repo, "merge-base", branch, "HEAD").stdout.strip(), a.expect or ()))
     sha = git(repo, "merge-base", branch, "HEAD").stdout.strip()
@@ -294,7 +296,7 @@ def done_main(a):
     def tee(*x, **kw):
         said.append(" ".join(map(str, x)))
         a.json or print(*x, **kw)
-    res = done(repo, sha, branch, a.costly, print=tee)
+    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
@@ -342,7 +344,7 @@ def saved_verdict(repo):
     return (json.loads(f.read_text()) if f.exists() else {}).get(str(Path(repo).resolve()))
 
 
-def done(repo, sha, branch, costly=False, print=print):
+def done(repo, sha, branch, costly=False, print=print, skip_live=False):
     # Every How we know row at sha and now, printed under its goal; returns what blocks, what grew and each verdict.
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = how_we_know(goals)
@@ -362,7 +364,9 @@ def done(repo, sha, branch, costly=False, print=print):
     # A live row whose before was read (start) is held to it like any row; a new one is read like a new row.
     read = {c: x for c, x in live_before(repo, sha)[1].get("raw", {}).items() if c in label and measure(x, label[c])["metrics"]}
     for r in rows:
-        if r["kind"] == "live" and (r["cmd"] in read or r["cmd"] in fresh):
+        if skip_live and r["kind"] == "live":
+            r["kind"] = "skipped"
+        elif r["kind"] == "live" and (r["cmd"] in read or r["cmd"] in fresh):
             r["kind"] = None
     # A row whose when-globs the change doesn't touch sits out, here and at the base, unless another row runs its command.
     idle = lambda r: r["when"] and not touched(repo, sha, r["when"])
@@ -379,7 +383,7 @@ def done(repo, sha, branch, costly=False, print=print):
     base = {c: measure(raw, label[c]) for c, raw in have.items() if c in cmds}
     new_row = {c for c in cmds if c in fresh and c not in base}
     base.update({c: {"ok": True, "s": 0, "metrics": {}, "limits": {}} for c in new_row})
-    raw = {c: now.get(c) or execute(c, repo) for c in cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"]}
+    raw = {c: now.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
     here = {c: measure(x, label[c]) for c, x in raw.items()}
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
@@ -438,6 +442,10 @@ def done(repo, sha, branch, costly=False, print=print):
         table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "blocked" if r["kind"] == "blocked" else "by hand" if not c else
                       "live" if r["kind"] == "live" or c in read else "not run" if c not in here else "new" if c in new_row else
                       "kept base" if kept.get(c) == have.get(c) else "measured now"})
+        if r["kind"] == "skipped":
+            table[-1]["from"] = "not run"
+            unmeasured.append(f"{r['metric']} (live skipped)")
+            continue
         if r["kind"] == "blocked":
             print(f"       {r['by_hand']}")
             still_open.append(r["metric"])
@@ -496,6 +504,9 @@ def done(repo, sha, branch, costly=False, print=print):
             blocked.append(c)
             failed.append(short(c))
         if first:
+            for v in new_limits(b, h):
+                print(f"     {v['verdict']:>9}  {v['metric']}: {v['run']} (limit {v['limit']})")
+                blocked.append(v["metric"])
             for n in h.get("no_number", []):
                 print(f"     {'no number':>9}  {n}")
                 unmeasured.append(f"{n} (`{short(c)}` wrote no number)")
@@ -508,7 +519,7 @@ def done(repo, sha, branch, costly=False, print=print):
         for name, m in b["metrics"].items():
             if name not in mine:
                 continue
-            v = judge(name, m, h["metrics"].get(name), rel(name), {**b["limits"], **h["limits"]}.get(name), noise.get("abs", {}).get(name, 0),
+            v = judge(name, m, h["metrics"].get(name), rel(name), {**h["limits"], **b["limits"]}.get(name), noise.get("abs", {}).get(name, 0),
                       cap_for(name, m.get("kind", "time"), caps))
             verdicts[name] = {**v, "kind": m.get("kind", "time"), "dir": m.get("dir", "lower"), "goal": table[-1]["goal"], "row": r["metric"]}
             # An unchanged number still shows when its row or a Caps override names it: those are the ones watched.
@@ -518,7 +529,7 @@ def done(repo, sha, branch, costly=False, print=print):
                 continue
             shown = "dropped" if v["verdict"] == "grew" and m.get("dir") == "higher" else v["verdict"]
             print(f"     {shown + ('?' if v.get('low_n') else ''):>9}  {name}: {change(v.get('base'), v.get('run'))}")
-            if v["verdict"] in ("limit", "missing"):
+            if v["verdict"] in ("limit", "missing", "no number"):
                 blocked.append(name)
             elif v["verdict"] == "worse" or v["verdict"] == "inconclusive" and v["base"] and (
                     v["run"] / v["base"] > 1 + rel(name) if m.get("dir", "lower") == "lower" else v["run"] / v["base"] < 1 - rel(name)):

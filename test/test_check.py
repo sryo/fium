@@ -276,6 +276,15 @@ Cosas.
         self.assertEqual(list(out), ["demo", "second"], "in name order, whichever finishes first")
         self.assertFalse([x for fs in out.values() for x in fs if x["rule"] == "F4"], out)
 
+    def test_own_checks_one_repo_without_its_siblings(self):
+        make(self.root, **{"bench/checks": "touch ran\n"})
+        other = self.root.parent / "other"
+        make(other, **{"bench/checks": "touch ran\n"})
+        r = subprocess.run([sys.executable, str(FIUM), "check", "--own", str(self.root)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.root / "ran").exists())
+        self.assertFalse((other / "ran").exists())
+
     def test_all_runs_each_projects_own_checks(self):
         make(self.root, **{"bench/checks": "# doc budgets\ntrue\nsh -c 'echo over budget >&2; exit 1'\n"})
         subprocess.run(["git", "init", "-q", str(self.root)])

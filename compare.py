@@ -52,6 +52,10 @@ def judge(name, base, run, rel, limit, abs_=0, cap=("ask", 0, 0)):
     lower = base.get("dir", "lower") == "lower"
     b, r = base["samples"], run["samples"]
     mb, mr = statistics.median(b), statistics.median(r)
+    # A hard quality limit must hold on every trial, even one lost in the median.
+    if limit is not None and base.get("kind") == "quality":
+        worst = max if lower else min
+        mb, mr = worst(b), worst(r)
     row = {"metric": name, "base": mb, "run": mr}
     if limit is not None and ((mr > limit) if lower else (mr < limit)):
         return {**row, "verdict": "limit", "limit": limit}
@@ -160,16 +164,26 @@ def noise_file(path):
     return next((str(f) for f in (top / "bench" / "noise.json", top / "tests" / "eval" / "noise.json") if f.exists()), None)
 
 
+def new_limits(base, run):
+    # A newly measured value has no trend yet, but its absolute limit already applies.
+    for name, limit in run.get("limits", {}).items():
+        if name not in base["metrics"] and name in run["metrics"]:
+            m = run["metrics"][name]
+            v = judge(name, m, m, 0, limit)
+            if v["verdict"] != "same":
+                yield v
+
+
 def price_compare(base_path, run_path, noise_path=None, repo=None):
     base, run = json.load(open(base_path)), json.load(open(run_path))
     noise_path = noise_path or noise_file(repo or run_path)
     noise = json.load(open(noise_path)) if noise_path else {}
     rel, abs_ = noise.get("rel", {}), noise.get("abs", {})
-    limits = {**base.get("limits", {}), **run.get("limits", {})}
+    limits = {**run.get("limits", {}), **base.get("limits", {})}
     caps = parse_caps(goals_text(repo or base_path))
     return [judge(n, m, run["metrics"].get(n), rel.get(n, DEFAULT_REL), limits.get(n), abs_.get(n, 0),
                   cap_for(n, m.get("kind", "time"), caps))
-            for n, m in base["metrics"].items()]
+            for n, m in base["metrics"].items()] + list(new_limits(base, run))
 
 
 def noise(base_path, run_path, floor=DEFAULT_REL, abs_globs=()):

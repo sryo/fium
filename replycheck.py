@@ -1,9 +1,7 @@
 """replycheck: a turn-end hook that sends back a reply carrying a rule's id, a goal's number or a cap's level (W4), or one
 that landed a change while fium done's last word on it was that it isn't done (W3, K3)."""
-import json, re, sys
+import datetime, json, mmap, re, sys
 from pathlib import Path
-
-import datetime
 
 from learn import NOT_DONE, NOT_THE_USER, landing, parse_ts, runs_done
 
@@ -43,8 +41,7 @@ def by_user(row, m, texts):
 def turn_text(lines):
     # What the assistant wrote since the user last spoke; a tool result is a user entry too, but not theirs.
     out = []
-    for e in filter(None, map(entry, lines)):
-        _, m, _, texts = e
+    for _, m, _, texts in recent_entries(lines):
         if m.get("role") == "user" and texts:
             out = []
         elif m.get("role") == "assistant":
@@ -60,11 +57,41 @@ def saved_for(cwd):
     return saved_verdict(Path(top)) if top else None
 
 
+def backwards(path):
+    with path.open("rb") as f:
+        if not f.seek(0, 2):
+            return
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            end = len(data)
+            while end > 0:
+                start = data.rfind(b"\n", 0, end) + 1
+                yield data[start:end]
+                end = start - 1
+
+
+def recent_entries(lines):
+    # Only a tool result can depend on a command from before the last user message.
+    tail, pending = [], set()
+    source = backwards(lines) if isinstance(lines, Path) else reversed(lines)
+    for item in filter(None, map(entry, source)):
+        row, m, blocks, texts = item
+        tail.append(item)
+        for b in reversed(blocks):
+            if isinstance(b, dict):
+                if b.get("type") == "tool_result":
+                    pending.add(b.get("tool_use_id"))
+                elif b.get("type") == "tool_use":
+                    pending.discard(b.get("id"))
+        if not pending and by_user(row, m, texts):
+            break
+    return reversed(tail)
+
+
 def landed_unheard(lines, saved=lambda: None):
     # fium done's not-done lines when a push or merge followed them with neither its "can merge" nor the user in between.
     # A run whose output the agent never saw (sent to a file, filtered to nothing) is read from its saved verdict.
     uses, unheard, hit, blind = {}, None, None, False
-    for row, m, blocks, texts in filter(None, map(entry, lines)):
+    for row, m, blocks, texts in recent_entries(lines):
         if by_user(row, m, texts):
             unheard, hit, blind = None, None, False
         for b in blocks:
@@ -103,20 +130,23 @@ def verdict(hook, ids, left=None):
     # stop_hook_active: this turn end follows a reply the hook already sent back; once is enough.
     if hook.get("stop_hook_active"):
         return None
+    path = Path(hook.get("transcript_path", ""))
     try:
-        lines = Path(hook.get("transcript_path", "")).read_text().splitlines()
+        landed = landed_unheard(path, lambda: saved_for(hook.get("cwd")))
     except OSError:
-        lines = []
-    landed = landed_unheard(lines, lambda: saved_for(hook.get("cwd")))
+        landed = None
     if landed:
         return {"decision": "block", "reason": "This change went in while fium done's last word on it was that it isn't done: %s "
                 "Tell the user plainly that it isn't done and what is left, then fix it and run fium done again, or ask them whether "
                 "it can go in as it is." % landed}
     text = hook.get("last_assistant_message")
     if text is None:
-        if not lines:
+        try:
+            if not path.stat().st_size:
+                return None
+            text = turn_text(path)
+        except OSError:
             return None
-        text = turn_text(lines)
     # A turn ends only when the contract is met or the agent asks what only the user can answer.
     unmet = (left or (lambda: open_items(hook.get("cwd"))))()
     if unmet and "?" not in text.strip().split("\n\n")[-1]:
