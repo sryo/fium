@@ -29,7 +29,7 @@ Its users:
 | 2 | one quality violation, a missed target or an edited judge never passes, valid cuts and improvements pass, scoped checks skip siblings | CLI fixtures | `python3 -m unittest test.test_try test.test_compare.Compare.test_quality_limits_hold_for_every_sample_even_if_candidate_relaxes_them test.test_check.Check.test_own_checks_one_repo_without_its_siblings` |
 | 2 | each command the CLI and README offer: `fium affects`, `fium away`, `fium compare`, `fium done`, `fium grep`, `fium learn`, `fium new`, `fium noise`, `fium replycheck`, `fium status`, `fium survey`, `fium try` | `test/` | blocked: covered by the test suite run while working |
 | 3 | rule count | `bench/run.py` rules | `bench/run.py` |
-| 3 | repos with errors | `./fium check --all ~/Documents` | `./fium check --all ~/Documents --json \| python3 -c "import json,sys; print(sum(any(f['level'] == 'error' for f in fs) for fs in json.load(sys.stdin).values()))"` |
+| 3 | repos with errors | `./fium check --all --rules ~/Documents` | `./fium check --all --rules ~/Documents --json \| python3 -c "import json,sys; print(sum(any(f['level'] == 'error' for f in fs) for fs in json.load(sys.stdin).values()))"` |
 | 4 | bytes an agent reads; checker LOC; check, check --all and compare time | `bench/run.py` read_bytes, loc, check_ms, check_all_ms, compare_ms | `bench/run.py` |
 
 ## Non-goals

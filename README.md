@@ -33,6 +33,6 @@ To see where your repos stand yourself:
 ```bash
 fium done --skip-live  # leave live checks open while you work
 fium check --own .  # include this project’s bench/checks
-fium check --all ~/Documents
+fium check --all ~/Documents  # every repo with its bench/checks; --rules for the rules alone
 fium status
 ```

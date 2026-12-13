@@ -297,6 +297,19 @@ Cosas.
         r = subprocess.run([sys.executable, str(FIUM), "check", "--json", "--all", self.tmp.name], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_all_with_rules_runs_no_projects_own_checks(self):
+        make(self.root, **{"bench/checks": "touch ran\n"})
+        subprocess.run(["git", "init", "-q", str(self.root)])
+        r = subprocess.run([sys.executable, str(FIUM), "check", "--json", "--all", "--rules", self.tmp.name], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(list(json.loads(r.stdout)), ["demo"])
+        self.assertFalse((self.root / "ran").exists())
+
+    def test_rules_needs_all(self):
+        r = subprocess.run([sys.executable, str(FIUM), "check", "--rules", str(self.root)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((self.root / "ran").exists())
+
     def test_a_check_with_globs_runs_only_when_the_change_touches_them(self):
         make(self.root, **{"bench/checks": "when src/*.py: sh -c 'echo transcripts lack the field >&2; exit 1'\n"})
         g = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, check=True)
