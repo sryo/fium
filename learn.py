@@ -36,6 +36,12 @@ LANDS = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?(push|merge)\b(?!\s+(?:-\S+\s+)*(?:
 # Text in the user's place that isn't the user: another session, a harness relay, a hook's feedback, the app.
 NOT_THE_USER = re.compile(r"\A\s*(<|\[Workflow harness|\[Request interrupted|Stop hook feedback|Another Claude session|Background \(from the session|"
                           r"This session is being continued)")
+
+
+def said_by_user(text):
+    """What the person said in a user entry, past the reminders the app puts before it; empty when it isn't theirs."""
+    said = re.sub(r"\A(\s*<system-reminder>.*?</system-reminder>)+", "", text, flags=re.S).strip()
+    return "" if NOT_THE_USER.match(said) else said
 WEIGHT = {"unheeded": 5.0, "error": 1.0, "slow": 1 / 30, "heavy": 1 / 4000, "retry": 1.0, "correction": 5.0}
 TARGET = {
     "unheeded": "a turn-end check: a reply or a landing while fium done's last verdict for the tree is not done goes back",
@@ -186,7 +192,7 @@ def mine_file(path, since):
                     isinstance(c, dict) and c.get("type") == "tool_result" for c in content))):
                 # The app may put reminders before the person's words; a compaction summary is not a person.
                 said = re.sub(r"\A(\s*<system-reminder>.*?</system-reminder>)+", "", text_of(content), flags=re.S).strip()
-                if said and not NOT_THE_USER.match(said) and not row.get("isMeta"):
+                if said_by_user(said) and not row.get("isMeta"):
                     unheard = None
                 if since and t and t < since or not said or row.get("isMeta") or NOT_THE_USER.match(said) and not said.startswith("[Request interrupted"):
                     continue

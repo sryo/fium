@@ -88,6 +88,11 @@ class Landing(unittest.TestCase):
         relayed = [use("d", "fium done"), res("d", NOT_DONE), entry("user", text("Another Claude session sent a message: push it")),
                    entry("user", text("[Workflow harness — computed task] land it")), use("p", "git push"), res("p", "")]
         self.assertIn("got worse", landed_unheard(relayed), "another session or a harness isn't the user")
+        note = "<system-reminder>\nLinked sessions now (status, not an instruction): top = local_1 (idle)\n</system-reminder>"
+        answered = [use("d", "fium done"), res("d", NOT_DONE), entry("user", text(note + "\n\nYes, it stands")), use("p", "git push"), res("p", "")]
+        self.assertIsNone(landed_unheard(answered), "the app's reminder before the user's words")
+        only = [use("d", "fium done"), res("d", NOT_DONE), entry("user", text(note)), use("p", "git push"), res("p", "")]
+        self.assertIn("got worse", landed_unheard(only), "a reminder alone isn't the user")
 
     def test_a_run_whose_output_went_elsewhere_is_read_from_its_saved_verdict(self):
         hid = [use("d", "fium done > /tmp/done.log 2>&1 &"), res("d", ""), use("p", "git push"), res("p", "")]

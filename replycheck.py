@@ -3,7 +3,7 @@ that landed a change while fium done's last word on it was that it isn't done (W
 import datetime, json, mmap, re, sys
 from pathlib import Path
 
-from learn import NOT_DONE, NOT_THE_USER, landing, parse_ts, runs_done
+from learn import NOT_DONE, landing, said_by_user, parse_ts, runs_done
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
@@ -34,8 +34,7 @@ def entry(line):
 
 def by_user(row, m, texts):
     # The person spoke: not a tool result, a reminder or a hook's words.
-    said = " ".join(texts).strip()
-    return bool(m.get("role") == "user" and said and not NOT_THE_USER.match(said) and not row.get("isMeta"))
+    return bool(m.get("role") == "user" and said_by_user(" ".join(texts)) and not row.get("isMeta"))
 
 
 def turn_text(lines):
