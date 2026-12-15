@@ -101,7 +101,8 @@ def linked(repo):
     nm = Path(repo) / "node_modules"
     out = []
     for p in sorted([*nm.glob("*"), *nm.glob("@*/*")]) if nm.is_dir() else []:
-        if p.is_symlink() and p.is_dir():
+        # A link into node_modules (pnpm's store, a worktree sharing the main checkout's) is installed, not a sibling's source.
+        if p.is_symlink() and p.is_dir() and "node_modules" not in p.resolve().parts:
             top = git(p.resolve(), "rev-parse", "--show-toplevel").stdout.strip()
             if top and Path(top).resolve() != Path(repo).resolve():
                 out.append((str(p.relative_to(nm)), Path(top)))

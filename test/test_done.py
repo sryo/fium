@@ -504,6 +504,21 @@ json.dump(run, open("run.json", "w"))
         finally:
             shutil.rmtree(sib)
 
+    def test_a_link_into_another_repos_installed_packages_isnt_a_sibling(self):
+        # pnpm, or a worktree sharing the main checkout's packages: the link lands in node_modules, not in a repo's source.
+        import shutil
+        other = self.d.parent / (self.d.name + "-main")
+        (other / "node_modules" / "dep").mkdir(parents=True)
+        try:
+            subprocess.run(["git", "init", "-q", str(other)], check=True)
+            (other / "x.txt").write_text("uncommitted\n")
+            (self.d / "node_modules").mkdir()
+            (self.d / "node_modules" / "dep").symlink_to(other / "node_modules" / "dep")
+            self.write(**{".gitignore": "d.txt\nnode_modules\n", "m.py": "print(4)"})
+            self.assertNotIn("is linked from", self.done()[1])
+        finally:
+            shutil.rmtree(other)
+
     def test_a_timed_base_is_measured_again_beside_now_not_read_from_an_earlier_run(self):
         # Each run of tm.py reads 10 ms slower than the last, as a machine's load drifts over a day.
         n = self.d.parent / (self.d.name + ".n")
