@@ -648,6 +648,42 @@ json.dump(run, open("run.json", "w"))
         out = self.done("--costly")[1]
         self.assertNotIn("5 -> 6", out, "once it could merge, the next change starts where that one ended")
 
+    def test_k3_the_users_ok_on_what_only_they_decide_lets_the_change_merge(self):
+        self.bare("--start", "--expect", "ok written", "test -f ok.txt")
+        self.write(**{"ok.txt": "x", "GOALS.md": GOALS.replace("`python3 m.py`", "`python3 ./m.py`")})
+        self.git("add", "."); self.git("commit", "-qm", "work on main")
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("edits what judges it", out)
+        code, out = self.done("--costly", "--ok", "the new command is fine")
+        self.assertEqual(code, 0, out)
+        self.assertIn('The user OKs what was left: edits what judges it. Their words: "the new command is fine". It can merge.', out)
+        code, out = self.bare("--last")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the new command is fine", out, "their words are kept in the verdict")
+        self.assertNotIn("nothing broke", out, "an OK'd verdict isn't reprinted as one that merged on its own")
+        self.write(**{"m.py": "print(6)"}); self.git("commit", "-qam", "next change")
+        self.assertNotIn("5 -> 6", self.done("--costly")[1], "the next change starts where the OK'd one ended")
+        self.assertEqual(self.bare("--start", "--expect", "next written", "test -f next.txt")[0], 0, "and can agree its own contract")
+
+    def test_k3_the_users_ok_never_covers_what_the_agent_must_fix(self):
+        self.bare("--start", "--expect", "ok written", "test -f ok.txt")
+        self.write(**{"m.py": "print(7)"}); self.git("commit", "-qam", "work on main")
+        code, out = self.done("--costly", "--ok", "fine")
+        self.assertEqual(code, 1, out)
+        self.assertIn("fix_first: ok written (result not met)", out)
+        self.write(**{"ok.txt": "x", "t.py": "raise SystemExit(1)"}); self.git("add", "."); self.git("commit", "-qm", "more")
+        code, out = self.done("--costly", "--ok", "fine")
+        self.assertEqual(code, 1, out)
+        self.assertIn("broke or crossed a limit", out.split("fix_first:")[1])
+        self.assertIn("answer time: 5 -> 7", self.done("--costly")[1], "the change still measures from where it started")
+
+    def test_k3_an_ok_needs_the_users_words(self):
+        code, out = self.done("--ok", " ")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("bad_args: --ok", out)
+        self.assertIn("bad_args: --ok", self.done("--start", "--ok", "fine")[1])
+
     def test_w2_a_test_red_because_its_code_is_missing_counts_as_red(self):
         self.write(**{"t_new.py": "import parser_not_written_yet\n"})
         code, out = self.bare("--start", "--expect", "parses", "python3 t_new.py")

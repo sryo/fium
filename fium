@@ -39,7 +39,7 @@ def main():
     pc.add_argument("--repo", help="repo whose kept runs a commit base names (default: the current directory's)")
     pc.add_argument("--json", action="store_true")
     dn = sub.add_parser("done", help="can this change merge? every How we know row, where it left the base branch and now",
-                        epilog="exit 0: merge; 1: something broke or crossed a limit; 3: something grew or a by-hand row has nothing recorded, the user decides")
+                        epilog="exit 0: merge; 1: something broke or crossed a limit; 3: something grew or a by-hand row has nothing recorded, the user decides (--ok records their word)")
     dn.add_argument("--base", help="branch it merges into (default: main, else master)")
     dn.add_argument("--costly", action="store_true", help="also run the costly: rows (agent evals), at the base and here")
     dn.add_argument("--skip-live", action="store_true", help="leave live rows visibly unmeasured without running them")
@@ -55,6 +55,9 @@ def main():
     dn.add_argument("--last", action="store_true", help="print the last verdict for this checkout again, without measuring")
     dn.add_argument("--accept", nargs=2, action="append", metavar=("METRIC", "VALUE"),
                     help="on the user's word: METRIC may reach VALUE for this change; it holds again past that. Never a limit or a hard cap")
+    dn.add_argument("--ok", metavar="WORDS",
+                    help="the user's OK on what's left for them to decide, in their words: kept in the verdict, and the change can merge. "
+                         "Refused while something the agent must fix still holds")
     ns = sub.add_parser("noise", help="write noise.json for compare --noise from an A/A run, to stdout")
     ns.add_argument("base"); ns.add_argument("run")
     ns.add_argument("--min", type=float, help="the least rel any metric gets (default 0.10)")

@@ -390,6 +390,8 @@ def done_main(a):
     branch = base_branch(repo, a.base)
     if a.last:
         sys.exit(reprint(repo))
+    if a.ok is not None and (not a.ok.strip() or a.start):
+        sys.exit('bad_args: --ok takes the user\'s own words on what a fium done held, never with --start: fium done --ok "<what they said>"')
     if a.start and a.skip_live:
         sys.exit("bad_args: --start measures live rows; run done --skip-live without --start")
     sha = change_base(repo, branch)
@@ -407,14 +409,21 @@ def done_main(a):
     res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, need_contract=True, full=a.full)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["uncontracted"] or res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
+    ok = None
+    if code and a.ok:
+        # The user's OK settles what only they decide (K3), never what the agent must fix.
+        fix = [f"{h['what']} ({h['state']})" for h in holds(res) if h["key"] in ("unmet", "uncontracted", "blocked", "other_model", "hard")]
+        tee(f"fix_first: {'; '.join(fix)}. The user's OK covers only what's theirs to decide: fix these, then fium done --ok again" if fix else
+            f"The user OKs what was left: {', '.join(dict.fromkeys(h['state'] for h in holds(res)))}. Their words: \"{a.ok.strip()}\". It can merge.")
+        code, ok = (1, None) if fix else (0, a.ok.strip())
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha,
-                 full="\n".join(said).splitlines(), key=res["tree"])
+                 full="\n".join(said).splitlines(), key=res["tree"], ok=ok)
     if a.json:
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
     if code:
         sys.exit(code)
     pin_base(repo, None)
-    a.json or print(MERGES)
+    ok or a.json or print(MERGES)
 
 
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
@@ -430,7 +439,7 @@ def holds(res):
         for w in res[key]:
             v = res["verdicts"].get(w) or next((t for t in res["rows"] if w in (t["row"], t["cmd"]) or w.startswith(t["row"] + " (")), {})
             out.append({"state": {"adds": "adds code no number shows", "judge": "edits what judges it"}.get(w, state) if key == "asks" else state,
-                        "what": w, "whose": whose, "goal": v.get("goal"), "row": v.get("row"), **{k: v[k] for k in ("base", "run", "cap") if k in v}})
+                        "what": w, "whose": whose, "key": key, "goal": v.get("goal"), "row": v.get("row"), **{k: v[k] for k in ("base", "run", "cap") if k in v}})
     return out
 
 
@@ -438,16 +447,16 @@ def verdict_file(repo):
     return runs_dir(repo) / "verdicts.json"
 
 
-def save_verdict(repo, code, lines, unmet=(), base=None, full=None, key=None):
+def save_verdict(repo, code, lines, unmet=(), base=None, full=None, key=None, ok=None):
     # The last verdict per checkout, kept outside the repo (K3): what a turn-end check reads when the output was filtered.
     f = verdict_file(repo)
     have = json.loads(f.read_text()) if f.exists() else {}
     old = have.get(str(Path(repo).resolve())) or {}
     have[str(Path(repo).resolve())] = {"code": code, "head": git(repo, "rev-parse", "HEAD").stdout.strip(),
                                        "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "said": [l for l in lines if not l.startswith(("fium done:", "  "))][-6:],
-                                       "unmet": list(unmet), "base": base, "lines": full, "tree": key,
+                                       "unmet": list(unmet), "base": base, "lines": full, "tree": key, "ok": ok,
                                        # earlier verdicts, newest first: a turn-end check judges a landing on the one it went in on
-                                       "past": ([{k: old[k] for k in ("code", "said", "at")}] if old else []) + old.get("past", [])[:3]}
+                                       "past": ([{k: old.get(k) for k in ("code", "said", "at", "ok")}] if old else []) + old.get("past", [])[:3]}
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
 
@@ -463,7 +472,7 @@ def reprint(repo):
     if not v or not v.get("lines") or v.get("code") is None:
         print("no_verdict: fium done hasn't judged this checkout yet; run fium done")
         return 1
-    print("\n".join(v["lines"] + ([MERGES] if v["code"] == 0 else [])))
+    print("\n".join(v["lines"] + ([MERGES] if v["code"] == 0 and not v.get("ok") else [])))
     if v.get("tree") != tree_key(repo):
         print(f"stale_verdict: the tree changed since this verdict ({v['at']}); run fium done to judge it as it is now")
         return v["code"] or 3
