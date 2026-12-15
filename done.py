@@ -332,6 +332,8 @@ def done_main(a):
     TIMEOUT = a.timeout
     repo = Path(git(".", "rev-parse", "--show-toplevel").stdout.strip() or ".").resolve()
     branch = base_branch(repo, a.base)
+    if a.last:
+        sys.exit(reprint(repo))
     if a.start and a.skip_live:
         sys.exit("bad_args: --start measures live rows; run done --skip-live without --start")
     sha = change_base(repo, branch)
@@ -349,7 +351,8 @@ def done_main(a):
     res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, need_contract=True)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["uncontracted"] or res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
-    save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
+    save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha,
+                 full="\n".join(said).splitlines(), tree=this_tree(repo))
     if a.json:
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
     if code:
@@ -379,13 +382,13 @@ def verdict_file(repo):
     return runs_dir(repo) / "verdicts.json"
 
 
-def save_verdict(repo, code, lines, unmet=(), base=None):
+def save_verdict(repo, code, lines, unmet=(), base=None, full=None, tree=None):
     # The last verdict per checkout, kept outside the repo (K3): what a turn-end check reads when the output was filtered.
     f = verdict_file(repo)
     have = json.loads(f.read_text()) if f.exists() else {}
     have[str(Path(repo).resolve())] = {"code": code, "head": git(repo, "rev-parse", "HEAD").stdout.strip(),
                                        "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "said": [l for l in lines if not l.startswith(("fium done:", "  "))][-6:],
-                                       "unmet": list(unmet), "base": base}
+                                       "unmet": list(unmet), "base": base, "lines": full, "tree": tree}
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
 
@@ -393,6 +396,19 @@ def save_verdict(repo, code, lines, unmet=(), base=None):
 def saved_verdict(repo):
     f = verdict_file(repo)
     return (json.loads(f.read_text()) if f.exists() else {}).get(str(Path(repo).resolve()))
+
+
+def reprint(repo):
+    # The last verdict, as fium done printed it, for an agent that filtered or lost the output: nothing runs again.
+    v = saved_verdict(repo)
+    if not v or not v.get("lines") or v.get("code") is None:
+        print("no_verdict: fium done hasn't judged this checkout yet; run fium done")
+        return 1
+    print("\n".join(v["lines"]))
+    if v.get("tree") != this_tree(repo):
+        print(f"stale_verdict: the tree changed since this verdict ({v['at']}); run fium done to judge it as it is now")
+        return v["code"] or 3
+    return v["code"]
 
 
 def this_tree(repo):

@@ -753,6 +753,18 @@ json.dump(run, open("run.json", "w"))
         code, out = self.bare("--json", *args)
         return code, json.loads(out)
 
+    def test_last_reprints_the_saved_verdict_without_measuring(self):
+        self.write(**{".gitignore": "d.txt\nn.txt\n", "t.py": "open('n.txt', 'a').write('x')", "m.py": "print(7)"})
+        code, out = self.bare("--costly")
+        self.assertEqual(code, 3, out)
+        again, said = self.bare("--last")
+        self.assertEqual((again, said), (code, out), "the same lines and exit code")
+        self.assertEqual(len((self.d / "n.txt").read_text()), 1, "nothing ran")
+        self.write(**{"m.py": "print(8)"})
+        code, out = self.bare("--last")
+        self.assertEqual(code, 3, out)
+        self.assertIn("stale_verdict:", out, "a tree that changed since is said to")
+
     def test_json_prints_one_object_and_keeps_the_exit_code(self):
         self.bare("--start")
         code, v = self.json("--costly")
