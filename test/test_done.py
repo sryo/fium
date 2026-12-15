@@ -751,7 +751,7 @@ class Adds(unittest.TestCase):
     setUp, tearDown, git, write, done, bare = Done.setUp, Done.tearDown, Done.git, Done.write, Done.done, Done.bare
 
     def feature(self, goals=None, **files):
-        self.done("--start")
+        self.done("--start", "--expect", "app runs", "python3 app.py")
         self.git("checkout", "-q", "-b", "feature")
         self.write(**{"app.py": APP, **files, **({"GOALS.md": goals} if goals else {})})
         self.git("add", "."); self.git("commit", "-qm", "adds")
@@ -764,6 +764,19 @@ class Adds(unittest.TestCase):
         self.assertIn("the way the user does", out, "says what row would show it")
         self.assertIn("each fallback", out)
         self.assertIn("what the screen shows after", out)
+
+    def test_w1_code_added_with_no_contract_waits_for_one(self):
+        self.done("--start")
+        self.git("checkout", "-q", "-b", "feature")
+        self.write(**{"app.py": APP, "m.py": "print(4)"})
+        self.git("add", "."); self.git("commit", "-qm", "adds")
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("no_contract:", out)
+        self.assertIn('fium done --start --expect "<R>" "<test>"', out, "the message names the fix")
+        self.bare("--start", "--expect", "app ships", "test -f ok.txt")
+        self.write(**{"ok.txt": "x"})
+        self.assertNotIn("no_contract", self.done("--costly")[1], "a contract agreed at start answers it")
 
     def test_k4_the_row_asked_for_is_the_cheapest_that_reaches_it(self):
         out = self.feature(**{"t.py": "print('Ran 12 tests in 0.1s')"})[1]

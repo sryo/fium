@@ -183,6 +183,9 @@ def start(repo, sha, expect=(), print=print):
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = [r for r in how_we_know(goals) if r["kind"] == "live"]
     f, have = live_before(repo, sha)
+    if have and expect:
+        # The contract was all that was missing; the live rows' before already stands.
+        return 0
     if have:
         print(f"before_read: this change's before was read at {have['at']}; delete {f} to read it again")
         return 1
@@ -315,9 +318,9 @@ def done_main(a):
     def tee(*x, **kw):
         said.append(" ".join(map(str, x)))
         a.json or print(*x, **kw)
-    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, reuse=bool(a.by_hand or a.accept))
+    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, reuse=bool(a.by_hand or a.accept), need_contract=True)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
-        3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
+        3 if res["uncontracted"] or res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
     if a.json:
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
@@ -327,7 +330,7 @@ def done_main(a):
 
 
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
-HOLDS = [("unmet", "result not met", "agent"), ("blocked", "broke or crossed a limit", "agent"), ("other_model", "ran on another model at the base", "agent"),
+HOLDS = [("unmet", "result not met", "agent"), ("uncontracted", "adds code with no contract", "agent"), ("blocked", "broke or crossed a limit", "agent"), ("other_model", "ran on another model at the base", "agent"),
          ("hard", "got worse, held hard", "agent"), ("grew", "got worse past its margin", "user"), ("pending", "costly, not run", "agent"),
          ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("asks", "dropped from How we know", "user")]
 
@@ -372,7 +375,7 @@ def this_tree(repo):
     return h.hexdigest()
 
 
-def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=False):
+def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=False, need_contract=False):
     # Every How we know row at sha and now, printed under its goal; returns what blocks, what grew and each verdict.
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = how_we_know(goals)
@@ -605,6 +608,11 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
               "that gets there, headless; live: only when nothing cheaper reaches it. Ask the user to let it pass only when no row can reach it, "
               "and say in the question what the lines do and why nothing can measure them.")
         asks.append("adds")
+    # W1: code a change adds answers to a contract agreed before it was written. A fium try attempt is judged by its target instead.
+    uncontracted = [f"{added} lines of code"] if need_contract and added >= ADDS and not items else []
+    if uncontracted:
+        print(f"no_contract: this change adds {added} lines of code and no contract says what they're for. Agree the plan's results "
+              'with the user, each with a test that fails now, then: fium done --start --expect "<R>" "<test>"')
     now, runs = {r["metric"] for r in rows}, {r["cmd"] for r in rows}
     dropped = list(dict.fromkeys(r["metric"] for r in then if r["metric"] not in now and r["cmd"] not in runs))
     if dropped:
@@ -640,5 +648,5 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>". '
               "Or the user says it needn't.")
-    return {"unmet": unmet, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
+    return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
             "other_model": other_model, "failed": failed, "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}}
