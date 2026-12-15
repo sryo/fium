@@ -534,6 +534,23 @@ json.dump(run, open("run.json", "w"))
         finally:
             n.unlink(missing_ok=True)
 
+    def test_a_base_timed_again_is_kept_for_the_next_run(self):
+        n, v = (self.d.parent / (self.d.name + x) for x in (".runs", ".v"))
+        tm = (f"import json\nopen({str(n)!r}, 'a').write('x')\nv = int(open({str(v)!r}).read())\n"
+              'json.dump({"metrics": {"t": {"dir": "lower", "kind": "time", "samples": [v]}}}, open("tm.json", "w"))\nprint("tm.json")\n')
+        try:
+            self.write(**{"tm.py": tm, "GOALS.md": GOALS + "| 8 | t | `tm.py` | `python3 tm.py` |\n", ".gitignore": "d.txt\n*.json\n"})
+            self.git("add", "."); self.git("commit", "-qm", "timed row")
+            self.write(**{"m.py": "print(4)"})
+            v.write_text("100"); self.bare()
+            v.write_text("200"); self.bare()
+            self.assertEqual(len(n.read_text()), 5, "now, then the base and now again")
+            out = self.bare()[1]
+            self.assertIn("same  t: 200", out)
+            self.assertEqual(len(n.read_text()), 6, "the base timed again is the kept one now\n" + out)
+        finally:
+            n.unlink(missing_ok=True); v.unlink(missing_ok=True)
+
     def test_the_contract_agreed_at_start_holds_the_change_until_each_result_is_met(self):
         code, out = self.bare("--start", "--expect", "empty input parses", "test -f ok.txt")
         self.assertIn("empty input parses", out)

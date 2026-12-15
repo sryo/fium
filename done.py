@@ -130,7 +130,7 @@ def unmeasured_siblings(repo):
             yield name, os.path.relpath(top, repo)
 
 
-def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False):
+def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False, again=()):
     # The base is measured once per commit, in a throwaway worktree beside the repo (so a test that looks for a sibling
     # checkout finds it), and kept only so the next done needn't redo it.
     cache = base_cache(repo, sha)
@@ -139,7 +139,8 @@ def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False):
     # current tree, never read back from an earlier run.
     # A confirmed keep's runs (fium try --confirm) are its measurement, costly ones included.
     # A command beside says so runs here right after (into now), so the load both see is the same.
-    need = [c for c in cmds if c not in have or not have[c].get("confirmed") and c in fresh]
+    # A command in again is measured anew and kept, unlike a fresh one.
+    need = [c for c in cmds if c not in have or not have[c].get("confirmed") and (c in fresh or c in again)]
     if need:
         clear_left(repo)
         # A timeout stops done or try with SIGTERM; exiting instead of dying lets it remove its copy on the way out.
@@ -522,7 +523,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
                    for n in noisy(c, have[c]) if n in h["metrics"])
     again = [c for c in at if c in have and c not in now and not have[c].get("confirmed") and have[c]["code"] == 0 and raw[c]["code"] == 0 and off(c)]
     if again:
-        have.update(at_base(repo, sha, again, again, now, lambda c, x: True))
+        have.update(at_base(repo, sha, again, (), now, lambda c, x: True, again))
         raw.update({c: now[c] for c in again if c in now})
     base = {c: measure(raw, label[c]) for c, raw in have.items() if c in cmds}
     new_row = {c for c in cmds if c in fresh and c not in base}
