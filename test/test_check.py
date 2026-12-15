@@ -607,6 +607,14 @@ class Docs(unittest.TestCase):
         for part in ("never noticed", "loft", "fium away", "silenced"):
             self.assertIn(part, l5)
 
+    def test_when_globs_are_defined_in_one_rule(self):
+        rules = (ROOT / "RULES.md").read_text()
+        self.assertEqual(len(re.findall(r"touches a file a glob matches", rules)), 1)
+        f4 = re.search(r"^- \*\*F4 ✓\*\* .*$", rules, re.M)[0]
+        self.assertIn("touches a file a glob matches", f4)
+        for rid in ("G2", "L5"):
+            self.assertIn("F4", re.search(rf"^- \*\*{rid} ✓\*\* .*$", rules, re.M)[0], rid)
+
     def test_check_reports_exactly_the_ticked_rules(self):
         # A finding cites a rule that still exists, and a rule marked as checked has a check behind it.
         rules_md = (ROOT / "RULES.md").read_text()
