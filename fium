@@ -51,6 +51,8 @@ def main():
     dn.add_argument("--json", action="store_true", help="the verdict as one JSON object in place of the prose: what holds the change, each traced to its row")
     dn.add_argument("--by-hand", nargs=2, action="append", metavar=("ROW", "SAW"),
                     help="what you looked at for a row checked by hand: words from its metric, then each case and what it shows now")
+    dn.add_argument("--accept", nargs=2, action="append", metavar=("METRIC", "VALUE"),
+                    help="on the user's word: METRIC may reach VALUE for this change; it holds again past that. Never a limit or a hard cap")
     ns = sub.add_parser("noise", help="write noise.json for compare --noise from an A/A run, to stdout")
     ns.add_argument("base"); ns.add_argument("run")
     ns.add_argument("--min", type=float, default=DEFAULT_REL, help="the least rel any metric gets (default 0.10)")

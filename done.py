@@ -1,5 +1,5 @@
 """fium done: can this change merge? Every How we know row, measured where it left the base branch and now."""
-import hashlib, json, os, re, shutil, signal, statistics, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shlex, shutil, signal, statistics, subprocess, sys, tempfile, time
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -276,6 +276,23 @@ def look(repo, sha, notes):
     f.write_text(json.dumps(have))
 
 
+def accepted(repo, sha):
+    # How far the user let each number grow for this change, kept beside the base's cache (K3, K5).
+    f = runs_dir(repo) / f"done-{sha}.accept.json"
+    return f, (json.loads(f.read_text()) if f.exists() else {})
+
+
+def accept(repo, sha, pairs):
+    f, have = accepted(repo, sha)
+    for name, value in pairs:
+        try:
+            have[name] = float(value)
+        except ValueError:
+            sys.exit(f'bad_args: fium done --accept "{name}" {value!r}: the value is a number, the most the user lets it reach')
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(have))
+
+
 def short(cmd):
     return cmd if len(cmd) <= 60 else cmd[:57] + "..."
 
@@ -292,11 +309,13 @@ def done_main(a):
     sha = git(repo, "merge-base", branch, "HEAD").stdout.strip()
     if a.by_hand:
         look(repo, sha, a.by_hand)
+    if a.accept:
+        accept(repo, sha, a.accept)
     said = []
     def tee(*x, **kw):
         said.append(" ".join(map(str, x)))
         a.json or print(*x, **kw)
-    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, reuse=bool(a.by_hand))
+    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, reuse=bool(a.by_hand or a.accept))
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
@@ -407,6 +426,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
     nf = noise_file(repo)
     noise = json.loads(Path(nf).read_text()) if nf else {}
+    let = accepted(repo, sha)[1]
     rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)
     print(f"fium done: {'this tree' if dirty else 'HEAD'} against {branch} at {sha[:7]}")
     # The contract comes first: what the change set out to do, each result met once its command passes here.
@@ -545,12 +565,18 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
                     named(name, r["text"]) or any(fnmatch(name, g) for g in cap_overrides(caps))):
                 same += 1
                 continue
-            shown = "dropped" if v["verdict"] == "grew" and m.get("dir") == "higher" else v["verdict"]
+            lower = m.get("dir", "lower") == "lower"
+            past = v["verdict"] == "worse" or v["verdict"] == "inconclusive" and v["base"] and (
+                v["run"] / v["base"] > 1 + rel(name) if lower else v["run"] / v["base"] < 1 - rel(name))
+            # A number the user let grow (fium done --accept) passes up to where they said; a hard cap or a limit never does.
+            if past and v["cap"] != "hard" and name in let and (v["run"] <= let[name] if lower else v["run"] >= let[name]):
+                print(f"     {'accepted':>9}  {name}: {v['base']:g} -> {v['run']:g} (the user let it reach {let[name]:g})")
+                continue
+            shown = "dropped" if v["verdict"] == "grew" and not lower else v["verdict"]
             print(f"     {shown + ('?' if v.get('low_n') else ''):>9}  {name}: {change(v.get('base'), v.get('run'))}")
             if v["verdict"] in ("limit", "missing", "no number"):
                 blocked.append(name)
-            elif v["verdict"] == "worse" or v["verdict"] == "inconclusive" and v["base"] and (
-                    v["run"] / v["base"] > 1 + rel(name) if m.get("dir", "lower") == "lower" else v["run"] / v["base"] < 1 - rel(name)):
+            elif past:
                 # Inconclusive counts only when its median moved past the noise band the wrong way.
                 (hard if v["cap"] == "hard" else grew).append(name)
         if same:
@@ -568,6 +594,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
         print(f"Not done: {', '.join(hard)} (hard) got worse. Make it the same or better, or agree with the user it can't be without lowering quality.")
     if grew:
         print(f"{', '.join(grew)} got worse past its margin. Simplify it, or the user lets it pass.")
+        print("Once the user agrees: fium done " + " ".join(f"--accept {shlex.quote(n)} {verdicts[n]['run']:g}" for n in grew))
     # K4: what a change adds needs a better number or a new one; more passing tests isn't that number.
     asks = []
     shown_by = [n for n in news if n != "tests passing"] + [n for n, v in verdicts.items() if v["verdict"] == "better" and n != "tests passing"]

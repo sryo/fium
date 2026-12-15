@@ -588,6 +588,29 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("\nFast\n  answer time", out)
         self.assertIn("\nWorks\n  tests pass", out)
 
+    def test_a_number_the_user_let_grow_stops_holding_the_change_until_it_grows_past_that(self):
+        self.bare("--start")
+        self.write(**{"m.py": "print(7)"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("fium done --accept 'answer time' 7", out, "the exact command to run once the user agrees")
+        code, out = self.done("--costly", "--accept", "answer time", "8")
+        self.assertEqual(code, 0, out)
+        self.assertIn("accepted  answer time: 5 -> 7 (the user let it reach 8)", out)
+        self.assertEqual(self.done("--costly")[0], 0, "it stays accepted for this base")
+        self.write(**{"m.py": "print(9)"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, "past what the user let it reach, it grew again\n" + out)
+        self.assertIn("answer time got worse past its margin", out)
+
+    def test_an_accepted_number_never_covers_a_hard_cap_or_a_limit(self):
+        self.base(**{"GOALS.md": GOALS.replace("answer*=ask", "answer*=hard")})
+        self.bare("--start")
+        self.write(**{"m.py": "print(7)"})
+        code, out = self.done("--costly", "--accept", "answer time", "8")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("accepted", out)
+
     def test_a_change_is_held_to_the_bases_caps_and_commands_not_ones_it_wrote(self):
         self.bare("--start")
         self.write(**{"m.py": "print(9)", "GOALS.md": GOALS.replace("answer*=ask", "answer*=free")})
