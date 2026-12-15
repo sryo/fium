@@ -15,7 +15,7 @@ Config: <repo>/bench/learn.json. State and signals: $FIUM_HOME (~/.fium)/learn/<
   live_gate  the command check --candidate judges the run with (default: fium compare), against
   baseline   the run it is judged against (default: bench/baseline.json)
 """
-import argparse, ast, collections, datetime, difflib, json, os, random, re, subprocess, sys
+import argparse, ast, collections, datetime, difflib, itertools, json, os, random, re, subprocess, sys
 
 from transcript import NOT_THE_USER, entry, parse_ts, past_reminders, unheard
 
@@ -265,6 +265,32 @@ def today_signals():
     return os.path.join(HOME, datetime.date.today().isoformat(), "signals.jsonl")
 
 
+def lore_signals(since):
+    """Dead ends any agent, from any vendor, noted in the repo's lore log (github.com/sryo/lore)."""
+    common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    log = os.path.join(REPO, common, "lore", "log") if common else ""
+    if not os.path.isfile(log):
+        return []
+    rows = []
+    with open(log, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            p = line.split("\t")
+            if len(p) == 5:
+                h = 5381
+                for c in line.encode():
+                    h = (h * 33 + c) % 2**32
+                rows.append((f"{h:08x}"[1:], p))
+    learned = " ".join(p[4] for _, p in rows if p[3] == "learn")
+    out = []
+    for lid, (ts, agent, _, kind, text) in rows:
+        t = parse_ts(ts)
+        if kind == "dead" and not (since and t and t < since):
+            out.append({"kind": "error", "project": CFG["projects"][0], "source": "lore", "session": agent, "ts": ts,
+                        "sig": signature(error_line(text)), "text": excerpt(text), "shape": "lore", "hinted": lid in learned})
+    return out
+
+
 def cmd_mine(a):
     if a.all:
         since = None
@@ -274,7 +300,8 @@ def cmd_mine(a):
         last = state().get("last_run")
         since = parse_ts(last) if last else datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
     signals, seen = [], set()
-    for s in (s for p in transcripts(a.source or sources(), since) for s in mine_file(p, since)):
+    mined = (s for p in transcripts(a.source or sources(), since) for s in mine_file(p, since))
+    for s in itertools.chain(mined, lore_signals(since)):
         # a forked session repeats its parent's turns in another file: keep the first copy
         key = (s["kind"], s["ts"], s.get("sig"), s.get("text"), s.get("call"))
         if s["ts"] and key in seen:
