@@ -9,24 +9,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from replycheck import landed_unheard  # noqa: E402
-from transcript import NOT_THE_USER, backwards, entry  # noqa: E402
+from transcript import backwards, by_user, entry  # noqa: E402
 
 
 def turn_ends(lines):
     # The hook runs as the agent hands the turn back: just before each thing the user says, and when the session ends.
-    ends = []
-    for i, line in enumerate(lines):
-        try:
-            row = json.loads(line)
-            m = row.get("message") or {}
-        except (ValueError, AttributeError):
-            continue
-        c = m.get("content")
-        text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") \
-            if isinstance(c, list) else ""
-        if i and m.get("role") == "user" and text.strip() and not NOT_THE_USER.match(text) and not row.get("isMeta"):
-            ends.append(i)
-    return ends + [len(lines)]
+    return [i for i, line in enumerate(lines) if i and (e := entry(line)) and e[0].get("message") and by_user(e[0], e[1], e[3])] + [len(lines)]
 
 
 def blocks(lines):

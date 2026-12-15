@@ -128,6 +128,17 @@ class Hook(unittest.TestCase):
             self.assertEqual((m["wrong_blocks"]["samples"], m["missed_blocks"]["samples"]), ([2], [1]))
             self.assertIn("last.jsonl", r.stderr, "each wrong or missed block is named")
 
+    def test_a_turn_ends_where_the_user_speaks_not_at_a_note_beside_a_tool_result(self):
+        with tempfile.TemporaryDirectory() as t:
+            note = json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "x", "content": ""}, {"type": "text", "text": "Tool loaded."}]}})
+            # Pushed after a not-done verdict; a tool's note (line 5) isn't the user; their words after a reminder (line 6) are.
+            s = self.session(t, "s", [said("build it"), *bash("d", "fium done", WORSE), *bash("p", "git push", ""), note,
+                                      said("<system-reminder>\nLinked sessions now</system-reminder>\ntried, works")])
+            r, run = self.run_hook(t, {s: [6]})
+            m = run["metrics"]
+            self.assertEqual((m["wrong_blocks"]["samples"], m["missed_blocks"]["samples"]), ([0], [0]), r.stderr)
+
     def test_hook_ms_times_fium_replycheck_as_a_process(self):
         with tempfile.TemporaryDirectory() as t:
             s = self.session(t, "short", [said("hi")])
