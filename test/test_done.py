@@ -523,6 +523,19 @@ json.dump(run, open("run.json", "w"))
         code, out = self.bare("--by-hand", "export", "looked")
         self.assertIn("no_such_row", out, "a blocked row is measured, not looked at")
 
+    def test_g2_only_the_user_lets_a_row_be_blocked(self):
+        self.bare("--start")
+        blocked = GOALS.replace("\nCaps:", "| 3 | export | `demo export` | blocked: needs the vendor's sandbox |\n\nCaps:")
+        self.write(**{"GOALS.md": blocked})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, "a row the change marks blocked waits on the user\n" + out)
+        self.assertIn("edits what judges it: export is blocked: needs the vendor's sandbox", out)
+        self.base(**{"GOALS.md": blocked})
+        self.write(**{"GOALS.md": blocked.replace("needs the vendor's sandbox", "later")})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("export is blocked: later", out, "a new reason is the user's to OK too")
+
     def test_w2_a_test_red_because_its_code_is_missing_counts_as_red(self):
         self.write(**{"t_new.py": "import parser_not_written_yet\n"})
         code, out = self.bare("--start", "--expect", "parses", "python3 t_new.py")

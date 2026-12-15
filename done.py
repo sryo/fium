@@ -626,6 +626,10 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
     # (bench/judge, else bench/* and the baseline and noise files) is the user's to OK, or the change puts it back.
     edits = [f"{r['metric']} runs `{short(r['cmd'] or r['by_hand'])}`, was `{short(c)}`" for r in rows
              for c in [next((x["cmd"] for x in then if x["metric"] == r["metric"]), None)] if c and c != r["cmd"]]
+    # A blocked row holds nothing (G2), so marking one blocked, or giving it a new reason, is the user's call.
+    was_row = lambda r: next((x for x in then if x["metric"] == r["metric"]), {})
+    edits += [f"{r['metric']} is {r['by_hand']}" for r in rows
+              if r["kind"] == "blocked" and not was_row(r).get("cmd") and was_row(r).get("by_hand") != r["by_hand"]]
     if wrote != caps:
         edits.append(f"the Caps line, held to the base's {caps_line(caps) if caps else 'none (all ask)'}")
     judges = globs(repo, "judge", [g for g in JUDGE if not g.startswith("test")])
