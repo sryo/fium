@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """fium's own bench: what its rules cost an agent to read, how well they're checked, and how fast the checker runs.
-Writes a run in the price format (RULES.md K1). Usage: bench/run.py [--reps N] [--paired [REV]] [out.json]
---paired also measures REV (default: bench/baseline.json's commit), timing both checkers alternately in this
-session so machine drift cancels out, and prints the base path, then the run path."""
+Writes a run in the price format (RULES.md K1). Usage: bench/run.py [--reps N] [--paired REV] [out.json]
+--paired also measures REV, timing both checkers alternately in this session so machine drift cancels out,
+and prints the base path, then the run path."""
 import argparse, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -88,7 +88,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", nargs="?")
     ap.add_argument("--reps", type=int, default=7)
-    ap.add_argument("--paired", nargs="?", const="baseline", metavar="REV")
+    ap.add_argument("--paired", metavar="REV")
     a = ap.parse_args()
     # Stamp first, so the run names the code it measured (K1).
     commit, dirty = git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
@@ -100,7 +100,7 @@ def main():
         (t,) = timings([str(ROOT / "fium")], a.reps)
         out.write_text(json.dumps({"commit": commit, "dirty": dirty, "metrics": {**exact(reader(None), code(None)), **t}, "limits": limits}, indent=1) + "\n")
         return print(out)
-    rev = json.loads((ROOT / "bench" / "baseline.json").read_text())["commit"] if a.paired == "baseline" else a.paired
+    rev = a.paired
     sha = git("rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
     if not sha:
         sys.exit(f"not_a_commit: --paired: {rev!r} is not a commit. Put the output path before --paired, or write --paired=REV.")

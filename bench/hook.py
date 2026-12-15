@@ -8,8 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from learn import NOT_THE_USER  # noqa: E402
 from replycheck import landed_unheard  # noqa: E402
+from transcript import NOT_THE_USER, backwards, entry  # noqa: E402
 
 
 def turn_ends(lines):
@@ -56,12 +56,15 @@ def main():
             for i in sorted(at):
                 print(f"{kind}: {f} at line {i}", file=sys.stderr)
         wrong, missed = wrong + len(got - want), missed + len(want - got)
+    # The hook as Claude Code runs it at the longest session's end: a process, its payload on stdin, in the session's folder.
     longest = max(labels, key=lambda f: Path(f).stat().st_size)
-    lines = Path(longest).read_text(errors="ignore").splitlines()
+    cwd = next((e[0]["cwd"] for e in map(entry, backwards(Path(longest))) if e and e[0].get("cwd")), None)
+    cwd = cwd if cwd and Path(cwd).is_dir() else str(ROOT)
+    payload = json.dumps({"transcript_path": longest, "cwd": cwd, "session_id": Path(longest).stem, "stop_hook_active": False})
     ms = []
     for _ in range(5):
         t = time.perf_counter()
-        landed_unheard(lines)
+        subprocess.run([sys.executable, str(ROOT / "fium"), "replycheck"], input=payload, capture_output=True, text=True, cwd=cwd)
         ms.append(round((time.perf_counter() - t) * 1000, 2))
     count = lambda x: {"dir": "lower", "kind": "count", "samples": [x]}
     run = {"commit": commit, "dirty": dirty, "limits": {"wrong_blocks": 0, "missed_blocks": 0},

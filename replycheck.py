@@ -1,12 +1,13 @@
 """replycheck: a turn-end hook that sends back a reply carrying a rule's id, a goal's number or a cap's level (W4), or one
 that landed a change while fium done's last word on it was that it isn't done (W3, K3)."""
-import datetime, json, mmap, re, sys
+import json, os, re, sys
 from pathlib import Path
 
-from learn import NOT_DONE, landing, said_by_user, parse_ts, runs_done
+from transcript import MERGES, NOT_DONE, by_user, landing, recent_entries, shell, top, unheard, waiting
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
+EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
 def rule_ids():
@@ -20,139 +21,130 @@ def found(text, ids):
     return [m.group(0) for m in re.finditer(pat, text)]
 
 
-def entry(line):
-    # A transcript line as (row, message, content blocks, their texts), or None when it isn't one.
-    try:
-        row = json.loads(line)
-        m = row.get("message") or {}
-    except (ValueError, AttributeError):
-        return None
-    c = m.get("content")
-    blocks = [{"type": "text", "text": c}] if isinstance(c, str) else c if isinstance(c, list) else []
-    return row, m, blocks, [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
-
-
-def by_user(row, m, texts):
-    # The person spoke: not a tool result, a reminder or a hook's words.
-    return bool(m.get("role") == "user" and said_by_user(" ".join(texts)) and not row.get("isMeta"))
-
-
 def turn_text(lines):
     # What the assistant wrote since the user last spoke; a tool result is a user entry too, but not theirs.
     out = []
-    for _, m, _, texts in recent_entries(lines):
-        if m.get("role") == "user" and texts:
+    for row, m, _, texts in lines if isinstance(lines, list) and lines and isinstance(lines[0], tuple) else recent_entries(lines):
+        if by_user(row, m, texts):
             out = []
         elif m.get("role") == "assistant":
             out += texts
     return "\n".join(out)
 
 
-def saved_for(cwd):
-    # The verdict fium done saved for the checkout the session works in.
-    from check import git
-    from done import saved_verdict
-    top = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
-    return saved_verdict(Path(top)) if top else None
+def uses_fium(cwd, entries):
+    # Where a fium id means something: the project's AGENTS.md or GOALS.md mentions fium, or this turn ran it.
+    here = top(cwd)
+    for name in ("AGENTS.md", "GOALS.md"):
+        try:
+            with open(here / name, errors="ignore") as f:
+                if "fium" in f.read().lower():
+                    return True
+        except OSError:
+            pass
+    return any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"
+               and re.search(r"\bfium\b", (b.get("input") or {}).get("command", "")) for _, _, blocks, _ in entries for b in blocks)
 
 
-def backwards(path):
-    with path.open("rb") as f:
-        if not f.seek(0, 2):
-            return
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            end = len(data)
-            while end > 0:
-                start = data.rfind(b"\n", 0, end) + 1
-                yield data[start:end]
-                end = start - 1
+def worked(entries):
+    # The turn edited files, through a tool or the shell, or landed something; answering a question does neither.
+    return any(isinstance(b, dict) and b.get("type") == "tool_use" and (b.get("name") in EDITS or MERGES.search(b.get("name", ""))
+               or b.get("name") == "Bash" and writes((b.get("input") or {}).get("command", ""))) for _, _, blocks, _ in entries for b in blocks)
 
 
-def recent_entries(lines):
-    # Only a tool result can depend on a command from before the last user message.
-    tail, pending = [], set()
-    source = backwards(lines) if isinstance(lines, Path) else reversed(lines)
-    for item in filter(None, map(entry, source)):
-        row, m, blocks, texts = item
-        tail.append(item)
-        for b in reversed(blocks):
-            if isinstance(b, dict):
-                if b.get("type") == "tool_result":
-                    pending.add(b.get("tool_use_id"))
-                elif b.get("type") == "tool_use":
-                    pending.discard(b.get("id"))
-        if not pending and by_user(row, m, texts):
-            break
-    return reversed(tail)
+def writes(cmd):
+    # A shell command that changes the project's files: git adding or committing, sed -i, a redirect into a relative path, Python
+    # writing one, or a landing. A log sent to /tmp or a scratch folder by its absolute path is not an edit.
+    c = shell(cmd)
+    return bool(landing(cmd) or re.search(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:add|commit|apply|am|cherry-pick|revert|mv|rm)\b|\bsed\s+(?:-\S+\s+)*-i\b|"
+                                          r"[^>&\d]>>?\s*[\w.~-]", c) or re.search(r"\.write_text\(|\bopen\([^)]*['\"][wax]b?['\"]", cmd))
 
 
-def landed_unheard(lines, saved=lambda: None):
-    # fium done's not-done lines when a push or merge followed them with neither its "can merge" nor the user in between.
-    # A run whose output the agent never saw (sent to a file, filtered to nothing) is read from its saved verdict.
-    uses, unheard, hit, blind = {}, None, None, False
-    for row, m, blocks, texts in recent_entries(lines):
-        if by_user(row, m, texts):
-            unheard, hit, blind = None, None, False
-        for b in blocks:
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "tool_use" and b.get("name") == "Bash":
-                uses[b.get("id")] = (b.get("input") or {}).get("command", "")
-            elif b.get("type") == "tool_result" and b.get("tool_use_id") in uses:
-                cmd, out = uses.pop(b["tool_use_id"]), b.get("content")
-                out = out if isinstance(out, str) else " ".join(x.get("text", "") for x in out or [] if isinstance(x, dict))
-                if runs_done(cmd):
-                    said = [l.strip() for l in out.splitlines() if NOT_DONE.search(l)]
-                    blind = "it can merge" not in out and not said
-                    unheard = None if "it can merge" in out else " ".join(said[:3]) or unheard
-                if landing(cmd) and blind and not unheard:
-                    # Only a verdict saved before this landing is the one it landed on.
-                    v, when = saved(), parse_ts(row.get("timestamp")) or datetime.datetime.now(datetime.timezone.utc)
-                    v = v if v and (parse_ts(v.get("at")) or when) <= when else None
-                    unheard, blind = (" ".join(v["said"][-3:]) if v and v.get("code") else None), False
-                if unheard and landing(cmd):
-                    hit = unheard
+def asks(text):
+    # The reply ends on a question: a sentence that ends in ?, not a URL's query string or a ? in code.
+    last = re.sub(r"`[^`]*`|\S+://\S+", "", text.strip().split("\n\n")[-1])
+    return bool(re.search(r"\?[*_)\"'\]]*(\s|$)", last))
+
+
+def runs_dir(checkout):
+    # Where fium done keeps a checkout's runs, read without git: named after the main checkout, so a worktree's land with its repo's.
+    runs, dot = Path(os.environ.get("FIUM_HOME") or "~/.fium").expanduser() / "runs", checkout / ".git"
+    if dot.is_file():
+        d = Path(dot.read_text().split("gitdir:", 1)[-1].strip())
+        d = d if d.is_absolute() else checkout / d
+        common = d / (d / "commondir").read_text().strip() if (d / "commondir").is_file() else d
+        return runs / common.resolve().parent.name
+    return runs / checkout.name
+
+
+def saved_for(checkout):
+    # The verdict fium done saved for a checkout (done.saved_verdict, without loading fium done).
+    try:
+        return json.loads((runs_dir(checkout) / "verdicts.json").read_text()).get(str(checkout))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def landed_unheard(lines, saved=None, cwd="."):
+    # The verdict the last landing of this turn went in on while fium done said it isn't done (see transcript.unheard), unless
+    # a fium done in the background hasn't reported yet, or the hook already sent this verdict back.
+    entries = lines if lines and isinstance(lines[0], tuple) else list(recent_entries(lines))
+    if waiting(entries):
+        return None
+    told = " ".join(t for _, _, _, texts in entries for t in texts if t.startswith("Stop hook feedback"))
+    # A tool can still be running when the user speaks, so their words can come after a landing in the same stretch.
+    at = {id(e[0]): i for i, e in enumerate(entries)}
+    spoke = max((i for i, (row, m, _, texts) in enumerate(entries) if by_user(row, m, texts)), default=-1)
+    hit = None
+    for row, _, v in unheard(entries, saved, cwd):
+        if at[id(row)] > spoke and not (v.get("at") and v["at"] in told):
+            hit = v
     return hit
+
+
+def quoted(v):
+    # The saved verdict's own lines that say what holds the change, else its last ones.
+    return " ".join([l for l in v.get("said") or [] if NOT_DONE.search(l)][:3] or (v.get("said") or [])[-3:])
 
 
 def open_items(cwd):
     # The results this checkout's change agreed to reach (fium done --start --expect) and hasn't yet, while it's the same change.
-    from check import base_branch, git
-    v = saved_for(cwd)
+    v = saved_for(top(cwd or "."))
     if not v or not v.get("unmet"):
         return []
-    top = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
-    return v["unmet"] if git(top, "merge-base", base_branch(top), "HEAD").stdout.strip() == v.get("base") else []
+    from check import base_branch, git
+    here = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
+    return v["unmet"] if git(here, "merge-base", base_branch(here), "HEAD").stdout.strip() == v.get("base") else []
 
 
-def verdict(hook, ids, left=None):
+def verdict(hook, ids, left=None, saved=None):
     # stop_hook_active: this turn end follows a reply the hook already sent back; once is enough.
     if hook.get("stop_hook_active"):
         return None
-    path = Path(hook.get("transcript_path", ""))
+    path, cwd = Path(hook.get("transcript_path", "")), hook.get("cwd") or "."
     try:
-        landed = landed_unheard(path, lambda: saved_for(hook.get("cwd")))
+        entries = list(recent_entries(path)) if path.is_file() else []
     except OSError:
-        landed = None
+        entries = []
+    # A fium done still running in the background has the last word on both a landing and the contract.
+    pending = waiting(entries)
+    landed = landed_unheard(entries, saved or saved_for, cwd) if entries and not pending else None
     if landed:
-        return {"decision": "block", "reason": "This change went in while fium done's last word on it was that it isn't done: %s "
+        return {"decision": "block", "reason": "This change went in while fium done's last word on it (saved %s) was that it isn't done: %s "
                 "Tell the user plainly that it isn't done and what is left, then fix it and run fium done again, or ask them whether "
-                "it can go in as it is." % landed}
+                "it can go in as it is." % (landed.get("at"), quoted(landed))}
     text = hook.get("last_assistant_message")
     if text is None:
-        try:
-            if not path.stat().st_size:
-                return None
-            text = turn_text(path)
-        except OSError:
+        if not entries:
             return None
-    # A turn ends only when the contract is met or the agent asks what only the user can answer.
-    unmet = (left or (lambda: open_items(hook.get("cwd"))))()
-    if unmet and "?" not in text.strip().split("\n\n")[-1]:
+        text = turn_text(entries)
+    # A turn that worked on the change ends only when the contract is met or the agent asks what only the user can answer.
+    unmet = not pending and worked(entries) and (left or (lambda: open_items(hook.get("cwd"))))()
+    if unmet and not asks(text):
         return {"decision": "block", "reason": "The contract for this change isn't met: %s. Keep going until fium done shows each one "
                 "met, or end on the question only the user can answer." % "; ".join(unmet)}
     hits = list(dict.fromkeys(found(text, ids)))
-    if not hits:
+    if not hits or not uses_fium(cwd, entries):
         return None
     return {"decision": "block", "reason": "Your reply to the user has %s. Say it again in their words: a rule by what it says, a goal by its name, "
             "a cap by what it allows. Correct it in one short message, not a repeat of the whole reply. If one of these isn't a fium id, say so and stop."

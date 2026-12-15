@@ -1,7 +1,15 @@
 import json, unittest
 import os, tempfile
-from replycheck import found, landed_unheard, turn_text, verdict
+from replycheck import found, quoted, turn_text, verdict
+import replycheck
 
+
+def landed_unheard(*a):
+    # What the verdict a landing went in on said, or None.
+    v = replycheck.landed_unheard(*a)
+    return v and quoted(v)
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IDS = {"P1", "L3", "W4", "W7", "K5", "G2"}
 
 
@@ -42,12 +50,26 @@ class ReplyCheck(unittest.TestCase):
         self.assertEqual(turn_text(lines), "first\nlast")
 
     def test_a_hit_blocks_once_and_says_how_to_fix_it(self):
-        v = verdict({"last_assistant_message": "rule W4 applies"}, IDS)
+        v = verdict({"last_assistant_message": "rule W4 applies", "cwd": ROOT}, IDS)
         self.assertEqual(v["decision"], "block")
         self.assertIn("W4", v["reason"])
         self.assertIn("by what it says", v["reason"])
         self.assertIsNone(verdict({"last_assistant_message": "rule W4 applies", "stop_hook_active": True}, IDS))
         self.assertIsNone(verdict({"last_assistant_message": "the rule about telling things in your words applies"}, IDS))
+
+    def test_ids_are_checked_only_where_fium_is_in_use(self):
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, ".git"))
+            hook = {"last_assistant_message": "The C1 level and the F1 test pass.", "cwd": t}
+            self.assertIsNone(verdict(hook, IDS | {"C1", "F1"}, lambda: []), "another project's C1 and F1 are its own")
+            f = os.path.join(t, "s.jsonl")
+            with open(f, "w") as out:
+                out.write("\n".join([entry("user", text("check it")), use("c", "fium check ."), res("c", "0 errors")]) + "\n")
+            self.assertIn("C1", verdict({**hook, "transcript_path": f}, IDS | {"C1", "F1"}, lambda: [])["reason"], "the turn ran fium")
+            os.unlink(f)
+            with open(os.path.join(t, "AGENTS.md"), "w") as out:
+                out.write("# shop\nA change is done when `fium done` says so.\n")
+            self.assertIn("C1", verdict(hook, IDS | {"C1", "F1"}, lambda: [])["reason"], "the project follows fium")
 
 
 def use(i, cmd):
@@ -58,6 +80,105 @@ def res(i, out):
     return entry("user", {"type": "tool_result", "tool_use_id": i, "content": out})
 
 
+def at(minute):
+    return "2026-12-15T10:%02d:00.000Z" % minute
+
+
+def timed(line, minute, cwd=None):
+    row = json.loads(line)
+    row["timestamp"] = at(minute)
+    if cwd:
+        row["cwd"] = cwd
+    return json.dumps(row)
+
+
+def saved_at(minute, code=3, said=("loc got worse past its margin. Simplify it, or the user lets it pass.",)):
+    return {"code": code, "said": list(said), "at": "2026-12-15T10:%02d:30+00:00" % minute, "unmet": [], "base": "b"}
+
+
+class SavedVerdict(unittest.TestCase):
+    # A landing is judged on the verdict fium done saved for its checkout, never on what the agent piped out of it.
+    @staticmethod
+    def turn(self=None, out="46:loc_propias", cmd="git push", cwd="/r"):
+        return [timed(entry("user", text("ship it")), 0), timed(use("d", "fium done | grep -n loc"), 1, cwd), timed(res("d", out), 1),
+                timed(use("p", cmd), 2, cwd), timed(res("p", ""), 2)]
+
+    def test_a_landing_on_a_not_done_verdict_quotes_the_saved_lines(self):
+        said = landed_unheard(self.turn(), lambda repo: saved_at(1))
+        self.assertEqual(said, "loc got worse past its margin. Simplify it, or the user lets it pass.")
+
+    def test_a_verdict_from_before_the_user_spoke_or_after_the_landing_or_that_passes_lets_it_land(self):
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: {**saved_at(0), "at": "2026-12-15T09:59:00+00:00"}), "the user spoke after it")
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: saved_at(3)), "saved after the landing")
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: saved_at(1, code=0)))
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: saved_at(1, code=None)), "fium done --start saves no verdict")
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: None))
+
+    def test_a_rerun_after_the_landing_still_shows_the_verdict_it_landed_on(self):
+        # fium done keeps a checkout's earlier verdicts under past, newest first.
+        rerun = {**saved_at(3), "past": [saved_at(1)]}
+        self.assertIn("got worse", landed_unheard(self.turn(), lambda repo: rerun))
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: {**saved_at(3), "past": [saved_at(1, code=0)]}), "it could merge then")
+
+    def test_the_repo_is_where_the_landing_runs(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            for d in ("a/.git", "b/.git", "a/sub"):
+                os.makedirs(os.path.join(t, d))
+            for cmd, want in (("git push", "a"), ("cd ../b && git push", "b"), ("git -C %s/b push" % t, "b"),
+                              ("cd sub; git push", "a"), ("cd /nowhere && cd %s/b && git merge -q x" % t, "b")):
+                asked = []
+                landed_unheard(self.turn(cmd=cmd, cwd=os.path.join(t, "a")), lambda repo: asked.append(str(repo)))
+                self.assertEqual(asked, [os.path.join(t, want)], cmd)
+
+    def test_a_fium_done_still_running_in_the_background_holds_the_check_until_it_reports(self):
+        start = timed(entry("assistant", {"type": "tool_use", "id": "bg", "name": "Bash", "input": {"command": "fium done", "run_in_background": True}}), 1)
+        turn = [timed(entry("user", text("ship it")), 0), start, timed(res("bg", "Command running in background with ID: b1."), 1),
+                timed(use("p", "git push"), 2), timed(res("p", ""), 2)]
+        saved = lambda repo: saved_at(1)
+        self.assertIsNone(landed_unheard(turn, saved), "its verdict isn't in yet")
+        told = {"type": "attachment", "timestamp": at(3), "attachment": {"type": "queued_command", "prompt":
+                "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n</task-notification>"}}
+        self.assertIn("got worse", landed_unheard(turn + [json.dumps(told)], saved))
+
+    def test_the_user_speaking_while_a_tool_runs_lets_an_earlier_landing_stand(self):
+        queued = {"type": "attachment", "timestamp": at(4), "attachment": {"type": "queued_command", "prompt": "fine, leave it pushed"}}
+        tail = [timed(use("t", "npm test"), 3), json.dumps(queued), timed(res("t", "ok"), 5)]
+        self.assertIsNone(landed_unheard(SavedVerdict.turn() + tail, lambda repo: saved_at(1)), "the user spoke after the landing")
+        self.assertIsNone(landed_unheard(SavedVerdict.turn(out=NOT_DONE) + tail), "replayed from the output too")
+
+    def test_a_fium_done_the_harness_moved_to_the_background_holds_the_check_too(self):
+        turn = [timed(entry("user", text("ship it")), 0), timed(use("bg", "fium done"), 1),
+                timed(res("bg", "Command did not complete within its 120s timeout and was moved to the background (ID: b2)."), 3),
+                timed(use("p", "git push"), 4), timed(res("p", ""), 4)]
+        self.assertIsNone(landed_unheard(turn, lambda repo: saved_at(1)))
+        told = {"type": "attachment", "timestamp": at(5), "attachment": {"type": "queued_command", "prompt":
+                "<task-notification>\n<task-id>b2</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n</task-notification>"}}
+        self.assertIn("got worse", landed_unheard(turn + [json.dumps(told)], lambda repo: saved_at(1)))
+
+    def test_an_open_contract_waits_for_a_fium_done_running_in_the_background(self):
+        f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        f.write("\n".join([entry("user", text("go")), entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {}}), res("e", "ok"),
+                           use("bg", "fium done"), res("bg", "Command was moved to the background (ID: b3) after running for 180s.")]) + "\n")
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        self.assertIsNone(verdict({"transcript_path": f.name, "cwd": ROOT, "last_assistant_message": "Waiting on fium done."}, IDS, lambda: ["e2e passes"]))
+
+    def test_the_same_saved_verdict_is_sent_back_once(self):
+        with tempfile.TemporaryDirectory() as t:
+            f = os.path.join(t, "s.jsonl")
+            hook = {"transcript_path": f, "last_assistant_message": "Pushed.", "cwd": "/r"}
+            saved = lambda repo: saved_at(1)
+            with open(f, "w") as out:
+                out.write("\n".join(SavedVerdict.turn()) + "\n")
+            reason = verdict(hook, IDS, lambda: [], saved)["reason"]
+            feedback = {"type": "user", "isMeta": True, "timestamp": at(3), "message": {"role": "user", "content": "Stop hook feedback:\n" + reason}}
+            with open(f, "a") as out:
+                out.write(json.dumps(feedback) + "\n" + timed(entry("assistant", text("It isn't done: loc grew.")), 4) + "\n")
+            self.assertIsNone(verdict(hook, IDS, lambda: [], saved), "already sent back")
+            self.assertIn("got worse", verdict(hook, IDS, lambda: [], lambda repo: {**saved_at(1), "at": "2026-12-15T10:01:45+00:00"})["reason"], "another verdict is news")
+
+
 NOT_DONE = "bundle_kb, loc got worse past its margin. Simplify it, or the user lets it pass."
 
 
@@ -65,10 +186,10 @@ class Landing(unittest.TestCase):
     # W3/K3: a change lands only once fium done says it can merge, or the user says it can.
     def test_only_parse_the_current_turn_unless_a_result_needs_an_earlier_command(self):
         from unittest.mock import patch
-        import replycheck
+        import transcript
         old = [entry("assistant", text("done"))] * 500
         tail = [entry("user", text("check this")), use("d", "fium done"), res("d", NOT_DONE), use("p", "git push"), res("p", "")]
-        with patch.object(replycheck, "entry", wraps=replycheck.entry) as read:
+        with patch.object(transcript, "entry", wraps=transcript.entry) as read:
             self.assertIn("got worse", landed_unheard(old + tail))
             self.assertEqual(read.call_count, len(tail))
         self.assertIn("got worse", landed_unheard(old + [tail[1], tail[0]] + tail[2:]))
@@ -94,24 +215,16 @@ class Landing(unittest.TestCase):
         only = [use("d", "fium done"), res("d", NOT_DONE), entry("user", text(note)), use("p", "git push"), res("p", "")]
         self.assertIn("got worse", landed_unheard(only), "a reminder alone isn't the user")
 
-    def test_a_run_whose_output_went_elsewhere_is_read_from_its_saved_verdict(self):
-        hid = [use("d", "fium done > /tmp/done.log 2>&1 &"), res("d", ""), use("p", "git push"), res("p", "")]
-        self.assertIn("Not done: npm run e2e broke", landed_unheard(hid, lambda: {"code": 1, "said": ["Not done: npm run e2e broke."]}))
-        self.assertIsNone(landed_unheard(hid, lambda: {"code": 0, "said": []}))
-        self.assertIsNone(landed_unheard(hid, lambda: None))
-        said_yes = hid[:2] + [entry("user", text("yes, push it"))] + hid[2:]
-        self.assertIsNone(landed_unheard(said_yes, lambda: {"code": 3, "said": ["loc got worse past its margin."]}),
-                          "the user speaking after a hidden verdict lets it land")
+    def test_a_tool_loaded_note_beside_a_result_is_not_the_user(self):
+        loaded = entry("user", {"type": "tool_result", "tool_use_id": "s", "content": [{"type": "tool_reference", "tool_name": "x"}]}, text("Tool loaded."))
+        lines = [use("d", "fium done"), res("d", NOT_DONE), entry("assistant", {"type": "tool_use", "id": "s", "name": "ToolSearch", "input": {}}),
+                 loaded, use("p", "git push"), res("p", "")]
+        self.assertIn("got worse", landed_unheard(lines))
 
     def test_words_inside_a_heredoc_or_quotes_are_not_commands(self):
-        writes = [use("d", "python3 - <<'EOF'\nrun('fium done')\nEOF"), res("d", "OK"),
+        writes = [use("d", "python3 - <<'EOF'\nrun('fium done')\nEOF"), res("d", NOT_DONE),
                   use("p", "cat > t.py <<'EOF'\nuse('p', \"git push -q\")\nEOF\necho 'git merge x'"), res("p", "")]
-        self.assertIsNone(landed_unheard(writes, lambda: {"code": 3, "said": ["got worse past its margin"]}))
-
-    def test_a_verdict_saved_after_the_landing_is_not_what_it_landed_on(self):
-        hid = [use("d", "fium done > /tmp/l 2>&1"), res("d", ""), use("p", "git push"), res("p", "")]
-        later = {"code": 3, "said": ["got worse past its margin"], "at": "2999-01-01T00:00:00+00:00"}
-        self.assertIsNone(landed_unheard(hid, lambda: later))
+        self.assertIsNone(landed_unheard(writes))
 
     def test_a_commit_or_merging_the_base_in_is_not_landing(self):
         for cmd in ("git commit -qam fix", "git merge -q origin/main", "git -C x merge --ff-only main"):
@@ -119,43 +232,94 @@ class Landing(unittest.TestCase):
         for cmd in ("git merge -q feature", "gh pr merge 12 --squash", "git -C ~/x push"):
             self.assertIsNotNone(landed_unheard([use("d", "fium done"), res("d", NOT_DONE), use("c", cmd), res("c", "")]), cmd)
 
+    def test_landings_inside_a_shell_with_git_config_or_through_an_mcp_merge(self):
+        ran = lambda *last: landed_unheard([use("d", "fium done"), res("d", NOT_DONE), *last])
+        for cmd in ('sh -c "cd x && git push"', "bash -c 'git push origin fix'", 'zsh -c "git merge feature"',
+                    "git -c core.sshCommand=ssh push", "git -c 'user.name=x' -C ~/x merge -q fix"):
+            self.assertIsNotNone(ran(use("c", cmd), res("c", "")), cmd)
+        for cmd in ('sh -c "git commit -qam x"', "bash -c 'git merge origin/main'"):
+            self.assertIsNone(ran(use("c", cmd), res("c", "")), cmd)
+        mcp = lambda name, inp: [entry("assistant", {"type": "tool_use", "id": "m", "name": name, "input": inp}),
+                                 res("m", "ok")]
+        self.assertIsNotNone(ran(*mcp("mcp__ccd_pr__set_auto_merge", {"enabled": True})))
+        self.assertIsNotNone(ran(*mcp("mcp__github__merge", {"pull_number": 3})))
+        self.assertIsNone(ran(*mcp("mcp__ccd_pr__set_auto_merge", {"enabled": False})), "turning auto-merge off lands nothing")
+        self.assertIsNone(ran(*mcp("mcp__ccd_pr__get_status", {})))
+
     def test_a_turn_that_stops_with_the_contract_unmet_is_sent_back_unless_it_asks(self):
         left = lambda: ["empty input parses"]
-        v = verdict({"last_assistant_message": "All set."}, IDS, left)
+        hook = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": "p.py"}}), res("e", "ok"))
+        v = verdict({**hook, "last_assistant_message": "All set."}, IDS, left)
         self.assertEqual(v["decision"], "block")
         self.assertIn("empty input parses", v["reason"])
         self.assertIn("Keep going", v["reason"])
-        self.assertIsNone(verdict({"last_assistant_message": "Which parser should handle it?"}, IDS, left),
+        self.assertIsNone(verdict({**hook, "last_assistant_message": "Which parser should handle it?"}, IDS, left),
                           "a question only the user can answer is a stop the contract allows")
-        self.assertIsNone(verdict({"last_assistant_message": "All set.", "stop_hook_active": True}, IDS, left))
-        self.assertIsNone(verdict({"last_assistant_message": "All set."}, IDS, lambda: []))
+        self.assertIsNone(verdict({**hook, "last_assistant_message": "All set.", "stop_hook_active": True}, IDS, left))
+        self.assertIsNone(verdict({**hook, "last_assistant_message": "All set."}, IDS, lambda: []))
 
+    def contract_turn(self, *calls):
+        f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        f.write("\n".join([entry("user", text("how does the parser work?")), *calls, entry("assistant", text("done"))]) + "\n")
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return {"transcript_path": f.name, "cwd": ROOT}
+
+    def test_an_unmet_contract_holds_only_a_turn_that_edited_or_landed(self):
+        left = lambda: ["empty input parses"]
+        qa = self.contract_turn(use("r", "cat parser.py"), res("r", "def parse(): ..."))
+        self.assertIsNone(verdict({**qa, "last_assistant_message": "It reads one line at a time."}, IDS, left),
+                          "answering a question isn't stopping work short")
+        edited = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": "p.py"}}), res("e", "ok"))
+        self.assertIn("empty input parses", verdict({**edited, "last_assistant_message": "All set."}, IDS, left)["reason"])
+        pushed = self.contract_turn(use("p", "git push"), res("p", ""))
+        self.assertIn("empty input parses", verdict({**pushed, "last_assistant_message": "All set."}, IDS, left)["reason"])
+
+    def test_a_turn_that_commits_or_edits_through_the_shell_worked_on_the_change(self):
+        left = lambda: ["empty input parses"]
+        for cmd in ("git add -A && git commit -qm fix", "sed -i '' 's/a/b/' p.py", "cat > p.py <<'EOF'\nx = 1\nEOF",
+                    "python3 - <<'EOF'\nPath('p.py').write_text(s)\nEOF"):
+            hook = self.contract_turn(use("c", cmd), res("c", ""))
+            self.assertIsNotNone(verdict({**hook, "last_assistant_message": "All set."}, IDS, left), cmd)
+        for cmd in ("git status && git log -3", "cat p.py > /dev/null", "grep -n parse p.py | head"):
+            hook = self.contract_turn(use("c", cmd), res("c", ""))
+            self.assertIsNone(verdict({**hook, "last_assistant_message": "It parses lines."}, IDS, left), cmd)
+
+    def test_only_a_question_sentence_ends_a_turn_with_the_contract_unmet(self):
+        left = lambda: ["empty input parses"]
+        edited = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Write", "input": {"file_path": "p.py"}}), res("e", "ok"))
+        self.assertIsNotNone(verdict({**edited, "last_assistant_message": "All set: https://x.test/run?id=4&full=1"}, IDS, left),
+                             "a URL's query string isn't a question")
+        self.assertIsNotNone(verdict({**edited, "last_assistant_message": "Ran `curl 'localhost:3000/?q=1'`."}, IDS, left))
+        self.assertIsNone(verdict({**edited, "last_assistant_message": "Should it parse https://x.test/?q=1 too?"}, IDS, left))
+        self.assertIsNone(verdict({**edited, "last_assistant_message": "Which parser should handle **empty input?**"}, IDS, left))
     def test_hook_reads_the_tail_without_loading_the_whole_transcript(self):
         from pathlib import Path
         from unittest.mock import patch
         with tempfile.NamedTemporaryFile("w") as f:
-            hook = {"transcript_path": f.name, "last_assistant_message": "ok"}
-            self.assertIsNone(verdict(hook, IDS, lambda: []))
-            f.write(entry("user", text("go")) + "\r\n" + use("d", "fium done") + "\n")
-            f.write(res("d", NOT_DONE) + "\n" + use("p", "git push") + "\n" + res("p", "") + "\n")
+            hook = {"transcript_path": f.name, "last_assistant_message": "ok", "cwd": ROOT}
+            saved = lambda repo: saved_at(1)
+            self.assertIsNone(verdict(hook, IDS, lambda: [], saved))
+            f.write(timed(entry("user", text("go")), 0) + "\r\n" + timed(use("d", "fium done"), 1) + "\n")
+            f.write(timed(res("d", "46:loc"), 1) + "\n" + timed(use("p", "git push"), 2) + "\n" + timed(res("p", ""), 2) + "\n")
             f.flush()
             with patch.object(Path, "read_text", side_effect=AssertionError("read entire file")):
-                self.assertIn("got worse", verdict(hook, IDS)["reason"])
+                self.assertIn("got worse", verdict(hook, IDS, lambda: [], saved)["reason"])
                 del hook["last_assistant_message"]
-                f.write(entry("user", text("next")) + "\n" + entry("assistant", text("rule W4")))
+                f.write(timed(entry("user", text("next")), 3) + "\n" + entry("assistant", text("rule W4")))
                 f.flush()
-                self.assertIn("W4", verdict(hook, IDS, lambda: [])["reason"])
+                self.assertIn("W4", verdict(hook, IDS, lambda: [], saved)["reason"])
 
-    def test_the_hook_blocks_once_with_what_fium_done_said(self):
+    def test_the_hook_blocks_once_with_what_fium_done_saved(self):
         f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
-        f.write("\n".join([entry("user", text("go")), use("d", "fium done"), res("d", NOT_DONE), use("c", "git push"),
-                           res("c", ""), entry("assistant", text("All set."))]))
+        f.write("\n".join(SavedVerdict.turn(None) + [entry("assistant", text("All set."))]))
         f.close()
-        v = verdict({"transcript_path": f.name, "last_assistant_message": "All set."}, IDS)
+        v = verdict({"transcript_path": f.name, "last_assistant_message": "All set.", "cwd": "/r"}, IDS, lambda: [], lambda repo: saved_at(1))
         os.unlink(f.name)
         self.assertEqual(v["decision"], "block")
         self.assertIn("isn't done", v["reason"])
         self.assertIn("got worse past its margin", v["reason"])
+        self.assertNotIn("46:loc_propias", v["reason"], "the agent's filtered output is never quoted")
 
 if __name__ == "__main__":
     unittest.main()
@@ -169,7 +333,51 @@ class Cli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             run = lambda hook: subprocess.run([sys.executable, str(fium), "replycheck"], input=json.dumps(hook), capture_output=True,
                                               text=True, cwd=t, env={**os.environ, "FIUM_HOME": t})
+            Path(t, "AGENTS.md").write_text("A change is done when `fium done` says so.\n")
             r = run({"last_assistant_message": "rule W4 applies", "cwd": t})
             self.assertEqual(r.returncode, 0)
             self.assertEqual(json.loads(r.stdout)["decision"], "block")
             self.assertEqual(run({"last_assistant_message": "All set.", "cwd": t}).stdout, "")
+
+    def test_fium_replycheck_reads_the_verdict_fium_done_saved_for_the_checkout(self):
+        import datetime, subprocess, sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            repo, wt = os.path.join(t, "shop"), os.path.join(t, "shop-wt")
+            env = {**os.environ, "FIUM_HOME": os.path.join(t, "home")}
+            git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, env=env, check=True)
+            git("init", "-q", "-b", "main", repo)
+            git("-C", repo, "commit", "-q", "--allow-empty", "-m", "x")
+            git("-C", repo, "worktree", "add", "-q", "-b", "fix", wt)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            stamp = lambda line, mins: json.dumps({**json.loads(line), "timestamp": (now + datetime.timedelta(minutes=mins)).isoformat()})
+            for checkout in (repo, wt):
+                with self.subTest(checkout=checkout):
+                    subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); from pathlib import Path; import done; "
+                                    "done.save_verdict(Path(%r), 3, ['Not done: e2e broke or crossed a limit. Fix it.'])" % (str(root), checkout)],
+                                   env=env, check=True, cwd=checkout)
+                    lines = [stamp(entry("user", text("ship it")), -5), stamp(use("p", "git push"), 1), stamp(res("p", ""), 1)]
+                    f = Path(t, "s.jsonl")
+                    f.write_text("\n".join(lines) + "\n")
+                    r = subprocess.run([sys.executable, str(root / "fium"), "replycheck"], input=json.dumps(
+                        {"transcript_path": str(f), "cwd": checkout, "last_assistant_message": "Pushed."}), capture_output=True, text=True, env=env, cwd=checkout)
+                    self.assertIn("e2e broke", json.loads(r.stdout or "{}").get("reason", ""), r.stderr)
+
+    def test_the_hook_loads_neither_learn_nor_fium_done_and_runs_git_only_for_an_open_contract(self):
+        import subprocess, sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, ".git").mkdir()
+            probe = ("import io, json, runpy, subprocess, sys\n"
+                     "ran, real = [], subprocess.run\n"
+                     "subprocess.run = lambda *a, **k: ran.append(a[0]) or real(*a, **k)\n"
+                     "sys.argv = ['fium', 'replycheck']\n"
+                     "sys.stdin = io.StringIO(json.dumps({'last_assistant_message': 'All set.', 'cwd': %r}))\n"
+                     "try:\n    runpy.run_path(%r, run_name='__main__')\nexcept SystemExit:\n    pass\n"
+                     "print(json.dumps({'modules': sorted(m for m in ('learn', 'done', 'check', 'compare', 'repos', 'tries') if m in sys.modules), "
+                     "'git': len(ran)}))") % (t, str(root / "fium"))
+            r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env={**os.environ, "FIUM_HOME": t})
+            self.assertEqual(json.loads(r.stdout.splitlines()[-1]), {"modules": [], "git": 0}, r.stderr)

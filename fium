@@ -5,6 +5,10 @@ from pathlib import Path
 
 HOME = Path(__file__).resolve().parent
 sys.path.insert(0, str(HOME))
+if sys.argv[1:] == ["replycheck"]:
+    # A turn-end hook in every session: it loads only what it reads.
+    from replycheck import replycheck_main
+    sys.exit(replycheck_main())
 from importlib import import_module  # noqa: E402
 
 

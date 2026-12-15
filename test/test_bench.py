@@ -59,6 +59,12 @@ class Bench(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("is not a commit", r.stderr)
 
+    def test_paired_names_the_commit_it_measures_against(self):
+        self.assertFalse((ROOT / "bench" / "baseline.json").exists(), "fium done measures the base; no kept baseline")
+        r = subprocess.run([sys.executable, str(BENCH), "--paired"], capture_output=True, text=True, cwd=ROOT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("REV", r.stderr)
+
     def test_a_checked_rule_without_a_test_is_counted(self):
         sys.path.insert(0, str(ROOT / "bench"))
         from run import untested_checks
@@ -121,6 +127,14 @@ class Hook(unittest.TestCase):
             m = run["metrics"]
             self.assertEqual((m["wrong_blocks"]["samples"], m["missed_blocks"]["samples"]), ([2], [1]))
             self.assertIn("last.jsonl", r.stderr, "each wrong or missed block is named")
+
+    def test_hook_ms_times_fium_replycheck_as_a_process(self):
+        with tempfile.TemporaryDirectory() as t:
+            s = self.session(t, "short", [said("hi")])
+            r, run = self.run_hook(t, {s: []})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            # Starting Python alone takes longer than this; reading a one-line session in memory takes far less.
+            self.assertGreater(min(run["metrics"]["hook_ms"]["samples"]), 10)
 
     def test_missing_labels_or_a_missing_session_fails_instead_of_counting_zero(self):
         with tempfile.TemporaryDirectory() as t:
