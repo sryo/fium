@@ -467,6 +467,15 @@ Cosas.
             hits = [x for x in check(self.root)[1] if x["rule"] == "G2"]
             self.assertEqual(not hits, invoked, test)
 
+    def test_g2_a_test_file_a_row_runs_by_its_path_counts(self):
+        cli = "#!/bin/sh\n# usage: demo stop\ncase $1 in stop) ;; esac\n"
+        readme = README.replace("## Use\nRun it.", "## Use\n```bash\n./demo stop\n```")
+        goals = GOALS.replace("`make bench` |", "`make bench` |\n| 1 | demo against a stand-in | `test/` | `test/demo-other` |")
+        make(self.root, **{"demo": cli, "README.md": readme, "GOALS.md": goals, "test/demo-stop": "#!/bin/sh\n# ./demo stop stops it\nok stop\n", "test/demo-other": "#!/bin/sh\ntrue\n"})
+        self.assertIn("demo stop", next(x for x in check(self.root)[1] if x["rule"] == "G2")["msg"], "a test no row runs measures nothing")
+        (self.root / "GOALS.md").write_text(goals.replace("`test/demo-other`", "`test/demo-other && test/demo-stop`"))
+        self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [])
+
     def test_g2_fiums_own_commands_are_each_measured(self):
         _, f = check(ROOT)
         self.assertEqual([x for x in f if x["rule"] == "G2"], [])

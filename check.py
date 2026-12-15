@@ -183,9 +183,9 @@ def check_promises(root, table, rows, run):
         return []
     runs = [c[run] if len(c) > run else "" for c in rows]
     text = "\n".join(runs + [r for r, x in zip(table[2:], runs) if x.lower().startswith("blocked:")]).lower()
-    tests = []
-    if TEST_RUN.search("\n".join(runs)):
-        tests = [l for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if is_test(n) for l in t.splitlines()]
+    # A runner runs every test; a test file named in a Run cell runs itself.
+    every, cells = TEST_RUN.search("\n".join(runs)), "\n".join(runs)
+    tests = [l for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if is_test(n) and (every or re.search(rf"(?<![\w/.-]){re.escape(str(n))}(?![\w/.-])", cells)) for l in t.splitlines()]
 
     def invoked(e):
         # A test runs a subcommand when it spells the command out ("demo stop"), passes the word as an argument after the
