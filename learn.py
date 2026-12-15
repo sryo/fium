@@ -17,7 +17,7 @@ Config: <repo>/bench/learn.json. State and signals: $FIUM_HOME (~/.fium)/learn/<
 """
 import argparse, ast, collections, datetime, difflib, json, os, random, re, subprocess, sys
 
-from transcript import NOT_DONE, NOT_THE_USER, landing, parse_ts, runs_done, said_by_user
+from transcript import NOT_THE_USER, entry, parse_ts, past_reminders, unheard
 
 FIUM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fium")
 PROJECTS = os.path.expanduser("~/.claude/projects")
@@ -143,11 +143,12 @@ def transcripts(srcs, since):
 
 def mine_file(path, since):
     proj, out, tools = next((n for n in CFG["projects"] if n in path), "other"), [], CFG.get("tools")
-    uses, last_use, chain, waiting, unheard = {}, None, None, [], None
+    uses, last_use, chain, waiting, ran_done = {}, None, None, [], False
     sig = lambda kind, ts, sess, **kw: out.append({"kind": kind, "project": proj, "source": "transcript", "file": path,
                                                    "session": sess, "ts": ts, **kw})
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            ran_done = ran_done or "fium done" in line
             if not re.search(r'"(tool_use|tool_result|user|ok|queued_command)"', line):
                 continue
             try:
@@ -168,9 +169,7 @@ def mine_file(path, since):
             if row.get("type") == "user" and (isinstance(content, str) or (isinstance(content, list) and not any(
                     isinstance(c, dict) and c.get("type") == "tool_result" for c in content))):
                 # The app may put reminders before the person's words; a compaction summary is not a person.
-                said = re.sub(r"\A(\s*<system-reminder>.*?</system-reminder>)+", "", text_of(content), flags=re.S).strip()
-                if said_by_user(said) and not row.get("isMeta"):
-                    unheard = None
+                said = past_reminders(text_of(content))
                 if since and t and t < since or not said or row.get("isMeta") or NOT_THE_USER.match(said) and not said.startswith("[Request interrupted"):
                     continue
                 if tools and not (last_use and re.search(tools, last_use["name"])):
@@ -199,16 +198,6 @@ def mine_file(path, since):
                         continue
                     body = text_of(c.get("content"))
                     cmd = u["input"].get("command", "") if u["name"] == "Bash" else ""
-                    if runs_done(cmd):
-                        said = [l.strip() for l in body.splitlines() if NOT_DONE.search(l)]
-                        if "it can merge" in body:
-                            unheard = None
-                        elif said:
-                            unheard = {"text": excerpt(" / ".join(said[:3])), "filtered": bool(re.search(r"\|\s*(grep|head|tail)\b", cmd)),
-                                       "call": excerpt(cmd)}
-                    if unheard and landing(cmd):
-                        sig("unheeded", ts, sess, sig=f"unheeded: {landing(cmd)} after fium done said not done", **unheard)
-                        unheard = None
                     j = json_result(body)
                     failed = bool(c.get("is_error")) or bool(FAILED.match(body)) or j.get("ok") is False
                     if failed:
@@ -231,7 +220,23 @@ def mine_file(path, since):
                         chain = {"name": u["name"], "shape": u["shape"], "flat": u["flat"], "n": 1, "ts": ts, "sess": sess,
                                  "call": excerpt(u["flat"])} if failed else None
     flush_chain(chain, sig)
+    if ran_done:
+        unheeded(path, since, sig)
     return out
+
+
+def unheeded(path, since, sig):
+    # A change that landed while fium done's last word on it was that it isn't done, found as the turn-end hook finds it.
+    told = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for row, what, v in unheard(filter(None, map(entry, f))):
+            t = parse_ts(row.get("timestamp"))
+            if any(v is x for x in told) or since and t and t < since:
+                continue
+            told.append(v)
+            sig("unheeded", row.get("timestamp"), row.get("sessionId") or row.get("session_id") or os.path.basename(path)[:-6],
+                sig=f"unheeded: {what} after fium done said not done", text=excerpt(" / ".join(v["said"][:3])),
+                filtered=bool(re.search(r"\|\s*(grep|head|tail)\b", v["call"])), call=excerpt(v["call"]))
 
 
 def flush_chain(chain, sig):

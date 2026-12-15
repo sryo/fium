@@ -15,9 +15,14 @@ NOT_THE_USER = re.compile(r"\A\s*(<|\[Workflow harness|\[Request interrupted|Sto
                           r"This session is being continued)")
 
 
+def past_reminders(text):
+    # A user entry's text past the reminders the app puts before the person's words.
+    return re.sub(r"\A(\s*<system-reminder>.*?</system-reminder>)+", "", text, flags=re.S).strip()
+
+
 def said_by_user(text):
     """What the person said in a user entry, past the reminders the app puts before it; empty when it isn't theirs."""
-    said = re.sub(r"\A(\s*<system-reminder>.*?</system-reminder>)+", "", text, flags=re.S).strip()
+    said = past_reminders(text)
     return "" if NOT_THE_USER.match(said) else said
 
 
