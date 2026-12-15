@@ -488,6 +488,15 @@ Cosas.
         (self.root / "GOALS.md").write_text(GOALS)
         self.assertIn("demo go", next(x["msg"] for x in check(self.root)[1] if x["rule"] == "G2"))
 
+    def test_check_imports_only_what_it_runs(self):
+        # Every command imported every module, so check paid for done, compare and learn.
+        code = (f"import runpy, sys; sys.argv = ['fium', 'check', {str(self.root)!r}]\n"
+                f"try: runpy.run_path({str(FIUM)!r}, run_name='__main__')\nexcept SystemExit: pass\n"
+                "print(sorted({'done', 'compare', 'tries', 'learn', 'replycheck', 'repos', 'away'} & set(sys.modules)))")
+        make(self.root)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "[]", r.stdout + r.stderr)
+
     def test_agents_md_needs_no_test_heading(self):
         make(self.root, **{"AGENTS.md": "# demo\n\n## Build\nmake\nA change is done when `fium done` says so.\n"})
         self.assertEqual(check(self.root), (0, []))

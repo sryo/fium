@@ -71,6 +71,10 @@ def new(name):
 
 
 
+def new_main(a):
+    new(a.name)
+
+
 def worktrees(repo):
     # [(path, branch)] from git worktree list; the first is the main checkout, whose branch is the base.
     out, path = [], None
