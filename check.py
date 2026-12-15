@@ -1,5 +1,5 @@
 """fium check: a project against the ✓ rules in RULES.md. Each finding cites a rule id."""
-import os, re, subprocess
+import functools, os, re, subprocess
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -60,13 +60,12 @@ def columns(head):
     return col(WHERE_COLS, 2), col(RUN_COLS, 3)
 
 
-def check_goals(root):
-    p = root / "GOALS.md"
-    if not p.exists():
+def check_goals(root, parsed):
+    # parsed: GOALS.md's metrics_table, or None without a GOALS.md.
+    if parsed is None:
         return []
-    text = p.read_text()
     out = []
-    before, table = metrics_table(text)
+    before, table = parsed
     goals = set(re.findall(r"^(\d+)\. ", before, re.M))
     if not goals:
         out.append(finding("G2", "error", "GOALS.md", "no_goals: GOALS.md numbers no goals, so nothing is promised",
@@ -75,16 +74,15 @@ def check_goals(root):
         out.append(finding("G2", "error", "GOALS.md", "no_rows: the How we know table has no rows, so nothing is measured",
                            "add one per goal after the goals: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
     if table:
-        covered = {c.split("|")[1].strip() for c in table}
-        for g in sorted(goals - covered):
-            out.append(finding("G2", "error", "GOALS.md", f"goal {g} has no row in the metrics table", f"add: | {g} | <what is counted> | <where it's measured> | `<the command that prints it>` |"))
-        head = [c.strip().lower() for c in table[0].strip().strip("|").split("|")]
-        run = columns(head)[1]
+        rows = [row_cells(r) for r in table[2:]]
+        for g in sorted(goals - {c[0] for c in rows}):
+            out.append(finding("G2", "error", "GOALS.md", f"goal {g} has no row in the metrics table",
+                               f"add: | {g} | <what is counted> | <where it's measured> | `<the command that prints it>` |"))
+        run = columns([c.lower() for c in row_cells(table[0])])[1]
         if run is None:
             out.append(finding("G2", "warn", "GOALS.md", "the metrics table has no Run column, so fium done can't measure it",
                                "add | Run | to each row: `the command`, live: `a command on live state`, or by hand"))
-        for r in table[2:]:
-            cells = row_cells(r)
+        for r, cells in zip(table[2:], rows):
             if len(cells) < 3 or not cells[1] or not cells[2]:
                 out.append(finding("G2", "error", "GOALS.md", f"metric row without a metric or a where: {r.strip()}",
                                    "name the command or file that measures it"))
@@ -94,7 +92,7 @@ def check_goals(root):
             elif run is not None and misspelt_kind(cells[run]):
                 out.append(finding("G2", "error", "GOALS.md", f"unknown_run_kind: fium done reads this Run cell as by hand: {cells[run]}",
                                    "spell it `cmd`, live: `cmd`, costly: `cmd` or blocked: why, optionally after when <glob>:"))
-        out += check_promises(root, table, run)
+        out += check_promises(root, table, rows, run)
     return out
 
 
@@ -177,19 +175,17 @@ def readme_entries(root):
     return out
 
 
-def check_promises(root, table, run):
+def check_promises(root, table, rows, run):
     # G2: each entry point the repo promises runs in a Run cell, or in a test a Run cell runs, or a row names it and
     # says blocked: and why. A mention elsewhere in a row measures nothing.
     entries = cli_entries(root) | readme_entries(root)
     if not entries or run is None:
         return []
-    cells = [[c.strip() for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] for r in table[2:]]
-    runs = [c[run] if len(c) > run else "" for c in cells]
+    runs = [c[run] if len(c) > run else "" for c in rows]
     text = "\n".join(runs + [r for r, x in zip(table[2:], runs) if x.lower().startswith("blocked:")]).lower()
     tests = []
     if TEST_RUN.search("\n".join(runs)):
-        tests = [l for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if {"test", "tests"} & set(Path(n).parts) or "test" in Path(n).name
-                 for l in t.splitlines()]
+        tests = [l for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if is_test(n) for l in t.splitlines()]
 
     def invoked(e):
         # A test runs a subcommand when it spells the command out ("demo stop"), or passes the word as an argument on a
@@ -235,12 +231,11 @@ def check_readme(root):
     return out
 
 
-def check_agent_docs(root):
+def check_agent_docs(root, parsed):
     out = []
     agents = root / "AGENTS.md"
     # A project with goals tells its agents how a change is judged done, so no session falls back on an older way.
-    goals = root / "GOALS.md"
-    if agents.is_file() and goals.is_file() and metrics_table(goals.read_text())[1]:
+    if agents.is_file() and parsed and parsed[1]:
         text = agents.read_text()
         old = sorted({w for t in re.findall(r"fium compare[^\n]*?(--since|--price)|(--house)\b|^(Price:)", text, re.M) for w in t if w})
         if old:
@@ -252,13 +247,23 @@ def check_agent_docs(root):
     return out
 
 
+def is_test(name):
+    # A test file: under test/ or tests/, or named for one.
+    return bool({"test", "tests"} & set(Path(name).parts)) or "test" in Path(name).name
+
+
+@functools.lru_cache(maxsize=None)
+def listing(root):
+    # The repo's files, relative to root, read once per root: what git tracks or would, else every file.
+    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
+    return tuple(ls.stdout.splitlines() if not ls.returncode else (str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts))
+
+
 def code_files(root, skip=None):
     # The repo's own code, tests, docs and vendored code left out unless skip says otherwise; a file with no extension
     # counts when it has a shebang.
     skip = SKIP_DIRS if skip is None else skip
-    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
-    names = ls.stdout.splitlines() if not ls.returncode else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
-    for n in names:
+    for n in listing(root):
         p = root / n
         if Path(n).suffix in CODE_EXT and not skip & set(Path(n).parts) and p.is_file() and not p.is_symlink() and (Path(n).suffix or shebang(p)):
             yield n, p.read_text(errors="ignore")
@@ -364,7 +369,7 @@ def check_tested_fixes(root, n=20):
         head, *files = [l for l in entry.splitlines() if l]
         if not re.search(r"\bfix(e[sd])?\b", head, re.I):
             continue
-        tested = any({"test", "tests"} & set(Path(f).parts) or "test" in Path(f).name for f in files)
+        tested = any(map(is_test, files))
         code = any(Path(f).suffix in CODE_EXT and not SKIP_DIRS & set(Path(f).parts) for f in files)
         if code and not tested:
             out.append(finding("W2", "warn", "git log", f"{head}: no test changed",
@@ -385,9 +390,7 @@ PLAYS = {".sh": re.compile(r"^\s*" + PLAY, re.M), "": re.compile(r"""\b(?:exec\w
 
 def check_quiet(root):
     # L5: a test or bench is never heard. A browser it drives starts with its pages' sounds silenced; it plays nothing itself.
-    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
-    listed = map(root.joinpath, ls.stdout.splitlines()) if ls.returncode == 0 else (f for f in root.rglob("*") if ".git" not in f.parts)
-    files = [f for f in listed if f.suffix in CODE_EXT | {".html"} and f.is_file() and f.stat().st_size < 500_000
+    files = [f for f in map(root.joinpath, listing(root)) if f.suffix in CODE_EXT | {".html"} and f.is_file() and f.stat().st_size < 500_000
              and not ({"node_modules", "dist", "build", ".build", "vendor"} & set(f.relative_to(root).parts))]
     checks = lambda f: {"test", "tests", "bench"} & set(f.relative_to(root).parts)
     page = "\n".join(f.read_text(errors="ignore") for f in files if not checks(f))
@@ -412,5 +415,8 @@ def check_quiet(root):
 
 def check(root):
     root = Path(root).resolve()
-    return check_files(root) + check_template_text(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root) + check_errors(root)
+    goals = root / "GOALS.md"
+    parsed = metrics_table(goals.read_text()) if goals.is_file() else None
+    return (check_files(root) + check_template_text(root) + check_goals(root, parsed) + check_readme(root) + check_agent_docs(root, parsed)
+            + check_tested_fixes(root) + check_quiet(root) + check_errors(root))
 
