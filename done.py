@@ -442,9 +442,12 @@ def save_verdict(repo, code, lines, unmet=(), base=None, full=None, key=None):
     # The last verdict per checkout, kept outside the repo (K3): what a turn-end check reads when the output was filtered.
     f = verdict_file(repo)
     have = json.loads(f.read_text()) if f.exists() else {}
+    old = have.get(str(Path(repo).resolve())) or {}
     have[str(Path(repo).resolve())] = {"code": code, "head": git(repo, "rev-parse", "HEAD").stdout.strip(),
                                        "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "said": [l for l in lines if not l.startswith(("fium done:", "  "))][-6:],
-                                       "unmet": list(unmet), "base": base, "lines": full, "tree": key}
+                                       "unmet": list(unmet), "base": base, "lines": full, "tree": key,
+                                       # earlier verdicts, newest first: a turn-end check judges a landing on the one it went in on
+                                       "past": ([{k: old[k] for k in ("code", "said", "at")}] if old else []) + old.get("past", [])[:3]}
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
 

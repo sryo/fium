@@ -19,7 +19,7 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
    templates/GOALS.md suggests headings; write them in the project's language.
 
    Then the README: why you'd want it and how you use it (R).
-4. Before the first feature, set up `bench/` with a baseline in the run format (K1), so `fium done` can measure every later change.
+4. Before the first feature, set up `bench/` so it writes a run in the run format (K1); `fium done` measures it at the base and now.
 5. Build every promise README and GOALS make, each measured (W3).
 6. A UI repo can add DESIGN.md (templates/DESIGN.md); figma-cdp reads it as the source.
 7. Run `fium check .` until it's clean. Commit in the repo's style, with no attribution lines (C1).
@@ -39,7 +39,7 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
 
 ## Judge a change
 1. The plan predicts the numbers the change moves (W1).
-2. Run `fium done` in the repo you changed, once per tree, and read all its output; never pipe it through grep or tail. It measures every How we know row where the change left the base branch and now. Record each by-hand row it lists, one `--by-hand` per row; this reads that tree's last run: `fium done --by-hand "<row words>" "<what you saw>"`. Agent evals run only with `fium done --costly`, after stating their tokens and reps (L1) and predicting each verdict, for the tasks `fium affects <base>..HEAD` names (L2).
+2. Run `fium done` in the repo you changed, once per tree, and read all its output; never pipe it through grep or tail. It shows only what moved; `--full` shows every row, and `--last` reprints the last verdict without measuring. It measures every How we know row where the change left the base branch and now. Record each by-hand row it lists, one `--by-hand` per row; this reads that tree's last run: `fium done --by-hand "<row words>" "<what you saw>"`. Agent evals run only with `fium done --costly`, after stating their tokens and reps (L1) and predicting each verdict, for the tasks `fium affects <base>..HEAD` names (L2).
 3. Exit 0: done (K3). Exit 1: something broke, crossed a limit or couldn't be measured. Exit 3: a number grew past its cap or a by-hand row has nothing recorded. Fix what it holds: make each row run clean or add the one missing; a number worse than its cap gets simplified until it's the same or better. Only if it can't without lowering quality, show the user the numbers and ask, saying what was found and why you can't settle it. Never cross a limit. Tell it under each goal's name, as `fium done` prints it (W4).
 4. A sibling linked in (`file:../x`) is the same at the base and now, so a repo that uses it can't judge a change to it; that change is judged in the sibling's own repo, by its row that runs its users.
 5. `fium compare <base-run> <run>` judges two runs directly. A stale verdict means the run measured another commit or a dirty tree (K2).

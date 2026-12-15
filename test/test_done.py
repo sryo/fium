@@ -238,6 +238,7 @@ json.dump(run, open("run.json", "w"))
         self.assertTrue(any("Not checked by hand" in l for l in v["said"]), v)
         self.bare("--costly", "--by-hand", "screens", "looked")
         self.assertEqual(saved_verdict(self.d)["code"], 0)
+        self.assertEqual([x["code"] for x in saved_verdict(self.d)["past"]], [3], "the verdict a push went in on stays readable")
 
     def test_a_branch_is_measured_against_where_it_left_main_on_every_row(self):
         self.git("checkout", "-q", "-b", "feature")
