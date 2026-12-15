@@ -133,6 +133,18 @@ json.dump(run, open("run.json", "w"))
         self.git("checkout", "-q", "-b", "feature"); self.git("commit", "-qam", "edit")
         self.assertEqual(self.bare("--costly")[0], 0, "committing the tree that was looked at changes nothing")
 
+    def test_w6_saying_what_was_looked_at_reuses_this_trees_last_run(self):
+        self.write(**{".gitignore": "d.txt\nn.txt\n", "m.py": "open('n.txt', 'a').write('x')\nprint(5)"})
+        runs = lambda: len((self.d / "n.txt").read_text())
+        self.bare("--costly")
+        self.done("--costly")
+        self.assertEqual(runs(), 1, "a look at a tree just measured doesn't measure it again")
+        self.bare("--costly")
+        self.assertEqual(runs(), 2, "done alone measures again")
+        self.write(**{"m.py": "open('n.txt', 'a').write('x')\nprint(5)\n"})
+        self.done("--costly")
+        self.assertEqual(runs(), 3, "a tree that changed is measured again")
+
     def test_w6_nothing_changed_needs_no_look_and_a_row_is_named_by_its_words(self):
         self.bare("--start")
         code, out = self.bare("--costly")
@@ -460,8 +472,8 @@ json.dump(run, open("run.json", "w"))
             self.write(**{"tm.py": tm, "GOALS.md": GOALS + "| 8 | t | `tm.py` | `python3 tm.py` |\n", ".gitignore": "d.txt\n*.json\n"})
             self.git("add", "."); self.git("commit", "-qm", "timed row")
             self.write(**{"m.py": "print(4)"})
-            self.done()
-            out = self.done()[1]
+            self.bare()
+            out = self.bare()[1]
             self.assertIn("t: 130 -> 140", out, "the base is timed again, right before now, not read back as 110")
         finally:
             n.unlink(missing_ok=True)

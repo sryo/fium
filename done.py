@@ -296,7 +296,7 @@ def done_main(a):
     def tee(*x, **kw):
         said.append(" ".join(map(str, x)))
         a.json or print(*x, **kw)
-    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live)
+    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, reuse=bool(a.by_hand))
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
@@ -344,7 +344,16 @@ def saved_verdict(repo):
     return (json.loads(f.read_text()) if f.exists() else {}).get(str(Path(repo).resolve()))
 
 
-def done(repo, sha, branch, costly=False, print=print, skip_live=False):
+def this_tree(repo):
+    # The tree as it stands: HEAD, what's uncommitted and what's untracked, read without writing to the repo.
+    h = hashlib.sha256(git(repo, "rev-parse", "HEAD").stdout.encode() + git(repo, "diff", "HEAD", "--binary").stdout.encode())
+    new = git(repo, "ls-files", "--others", "--exclude-standard").stdout
+    if new.strip():
+        h.update(new.encode() + subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=repo, input=new, capture_output=True, text=True).stdout.encode())
+    return h.hexdigest()
+
+
+def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=False):
     # Every How we know row at sha and now, printed under its goal; returns what blocks, what grew and each verdict.
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = how_we_know(goals)
@@ -362,6 +371,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False):
     old = lambda r: r["metric"] in was or r["cmd"] in ran
     fresh = {r["cmd"] for r in rows if r["cmd"]} - {r["cmd"] for r in rows if old(r)}
     # A live row whose before was read (start) is held to it like any row; a new one is read like a new row.
+    live = {r["cmd"] for r in rows if r["kind"] == "live"}
     read = {c: x for c, x in live_before(repo, sha)[1].get("raw", {}).items() if c in label and measure(x, label[c])["metrics"]}
     for r in rows:
         if skip_live and r["kind"] == "live":
@@ -375,7 +385,13 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False):
     rows_run = [r for r in rows if not r["idle"]]
     cmds = list(dict.fromkeys(r["cmd"] for r in rows_run if r["cmd"] and (not r["kind"] or r["kind"] == "costly" and costly)))
     costly = {r["cmd"] for r in rows if r["kind"] == "costly"}
-    timed = lambda c, x: any(m.get("noisy", m.get("kind", "time") in NOISY) for m in measure(x, label[c])["metrics"].values())
+    # Saying what was looked at changes nothing a command measures: a tree measured last time is read from that run.
+    here_file = runs_dir(repo) / "done-here.raw.json"
+    last = json.loads(here_file.read_text()) if reuse and here_file.exists() else {}
+    # A costly row's base is measured fresh each time (at_base), so its now is too.
+    last = {c: x for c, x in last.get("raw", {}).items() if c not in costly and c not in live} if last.get("tree") == this_tree(repo) else {}
+    # A timing read from that run was taken beside its base already.
+    timed = lambda c, x: c not in last and any(m.get("noisy", m.get("kind", "time") in NOISY) for m in measure(x, label[c])["metrics"].values())
     now = {}
     cache = runs_dir(repo) / f"done-{sha}.raw.json"
     kept = json.loads(cache.read_text()) if cache.exists() else {}
@@ -383,7 +399,9 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False):
     base = {c: measure(raw, label[c]) for c, raw in have.items() if c in cmds}
     new_row = {c for c in cmds if c in fresh and c not in base}
     base.update({c: {"ok": True, "s": 0, "metrics": {}, "limits": {}} for c in new_row})
-    raw = {c: now.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
+    raw = {c: now.get(c) or last.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
+    here_file.parent.mkdir(parents=True, exist_ok=True)
+    here_file.write_text(json.dumps({"tree": this_tree(repo), "raw": {c: x for c, x in raw.items() if c not in live and x["code"] == 0}}))
     here = {c: measure(x, label[c]) for c, x in raw.items()}
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
