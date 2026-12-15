@@ -140,6 +140,9 @@ USAGE = re.compile(r"^(#{2,3}) (?:use|usage|uso|using|how to use|commands|comand
 TEST_RUN = re.compile(r"unittest|pytest|node --test|npm (?:run )?test|go test|cargo test|make test|bun test|vitest|jest")
 
 
+SUBCOMMAND = re.compile(r"""(?:add_parser|\.command)\(\s*["']([\w-]+)["']""")
+
+
 def shebang(p):
     # Read two bytes, not the whole file: an extensionless file may be a large binary.
     with open(p, "rb") as f:
@@ -147,25 +150,13 @@ def shebang(p):
 
 
 def cli_entries(root):
-    # Subcommands a CLI at the repo's root lists in its --help. Only a script that parses arguments is asked: running
-    # one that ignores --help would do whatever it does.
+    # Subcommands a CLI at the repo's root declares, read from its source (argparse's add_parser, commander's command):
+    # running another repo's script, even with --help, could do whatever it does.
     out = set()
     for p in sorted(root.iterdir()):
-        if not (p.is_file() and os.access(p, os.X_OK)) or p.suffix not in ("", ".py", ".js", ".mjs"):
+        if not (p.is_file() and os.access(p, os.X_OK)) or p.suffix not in ("", ".py", ".js", ".mjs") or not shebang(p):
             continue
-        if not shebang(p):
-            continue
-        text = p.read_text(errors="ignore")
-        if not re.search(r"argparse|add_parser|commander|yargs|\bclick\b|--help", text):
-            continue
-        try:
-            # A Python CLI would leave __pycache__ in the repo; a check never writes there.
-            r = subprocess.run([str(p), "--help"], cwd=root, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
-                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        subs = re.search(r"\{([\w-]+(?:,[\w-]+)+)\}", r.stdout)
-        out |= {f"{p.name} {s}" for s in subs[1].split(",")} if subs else set()
+        out |= {f"{p.name} {s}" for s in SUBCOMMAND.findall(p.read_text(errors="ignore"))}
     return out
 
 
