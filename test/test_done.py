@@ -517,6 +517,15 @@ json.dump(run, open("run.json", "w"))
         self.assertNotIn("not met", out)
         self.assertNotIn("isn't met", out)
 
+    def test_a_contract_command_a_row_runs_too_runs_once(self):
+        self.write(**{"GOALS.md": GOALS.replace("\nCaps:", "| 8 | c | `c.py` | `python3 c.py` |\n\nCaps:"), ".gitignore": "d.txt\nn.txt\n"})
+        self.git("add", "."); self.git("commit", "-qm", "c row")
+        self.bare("--start", "--expect", "c counts", "python3 c.py")
+        self.write(**{"c.py": "open('n.txt', 'a').write('x')\nprint(1)"})
+        out = self.done("--costly")[1]
+        self.assertIn("met  c counts", out)
+        self.assertEqual((self.d / "n.txt").read_text(), "x", "the row's run is the contract's\n" + out)
+
     def test_a_contract_is_set_once_and_changing_it_is_the_users_call(self):
         self.bare("--start", "--expect", "a", "false")
         code, out = self.bare("--start", "--expect", "b", "false")

@@ -495,7 +495,8 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
         print("What this change set out to do")
     unmet = []
     for i in items:
-        x = execute(i["cmd"], repo)
+        # A command a row ran here already says the same thing again.
+        x = raw.get(i["cmd"]) or execute(i["cmd"], repo)
         last = (x["out"] + x["err"]).strip().splitlines()[-1:] or [""]
         print(f"  {'met' if not x['code'] else 'not met':>9}  {i['what']}" + (f": {last[0][:80]}" if x["code"] else ""))
         unmet += [i["what"]] if x["code"] else []
