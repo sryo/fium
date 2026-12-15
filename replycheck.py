@@ -84,9 +84,12 @@ def landed_unheard(lines, saved=None, cwd="."):
     if waiting(entries):
         return None
     told = " ".join(t for _, _, _, texts in entries for t in texts if t.startswith("Stop hook feedback"))
+    # A tool can still be running when the user speaks, so their words can come after a landing in the same stretch.
+    at = {id(e[0]): i for i, e in enumerate(entries)}
+    spoke = max((i for i, (row, m, _, texts) in enumerate(entries) if by_user(row, m, texts)), default=-1)
     hit = None
-    for _, _, v in unheard(entries, saved, cwd):
-        if not (v.get("at") and v["at"] in told):
+    for row, _, v in unheard(entries, saved, cwd):
+        if at[id(row)] > spoke and not (v.get("at") and v["at"] in told):
             hit = v
     return hit
 

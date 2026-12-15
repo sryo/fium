@@ -135,6 +135,12 @@ class SavedVerdict(unittest.TestCase):
                 "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n</task-notification>"}}
         self.assertIn("got worse", landed_unheard(turn + [json.dumps(told)], saved))
 
+    def test_the_user_speaking_while_a_tool_runs_lets_an_earlier_landing_stand(self):
+        queued = {"type": "attachment", "timestamp": at(4), "attachment": {"type": "queued_command", "prompt": "fine, leave it pushed"}}
+        tail = [timed(use("t", "npm test"), 3), json.dumps(queued), timed(res("t", "ok"), 5)]
+        self.assertIsNone(landed_unheard(SavedVerdict.turn() + tail, lambda repo: saved_at(1)), "the user spoke after the landing")
+        self.assertIsNone(landed_unheard(SavedVerdict.turn(out=NOT_DONE) + tail), "replayed from the output too")
+
     def test_the_same_saved_verdict_is_sent_back_once(self):
         with tempfile.TemporaryDirectory() as t:
             f = os.path.join(t, "s.jsonl")
