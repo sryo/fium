@@ -7,7 +7,7 @@ HOLD = '   pid 77(%s): [0x1] 00:10:21 %s named: "x"\n'
 
 
 class Away(unittest.TestCase):
-    # L3: a check that takes the front runs only while the user is away.
+    # L5: a check that takes the front runs only while the user is away.
     def test_locked_is_away_whatever_else(self):
         self.assertEqual(away(IDLE % 0, '"CGSSessionScreenIsLocked"=Yes', HOLD % ("Arc Helper", "PreventUserIdleDisplaySleep")), (True, "the screen is locked"))
 

@@ -599,6 +599,14 @@ class Docs(unittest.TestCase):
         self.assertIn("gets a follow-up", sessions)
         self.assertIn("Never do its work yourself", sessions)
 
+    def test_one_rule_says_a_test_is_never_noticed(self):
+        # Two rules said it, so an agent read two rules for one thing.
+        rules = (ROOT / "RULES.md").read_text()
+        self.assertNotRegex(rules, r"\*\*L3\b")
+        l5 = re.search(r"^- \*\*L5 ✓\*\* .*$", rules, re.M)[0]
+        for part in ("never noticed", "loft", "fium away", "silenced"):
+            self.assertIn(part, l5)
+
     def test_check_reports_exactly_the_ticked_rules(self):
         # A finding cites a rule that still exists, and a rule marked as checked has a check behind it.
         rules_md = (ROOT / "RULES.md").read_text()
