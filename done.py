@@ -4,7 +4,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 from check import CODE_EXT, SKIP_DIRS, base_branch, columns, git, metrics_table
-from compare import DEFAULT_REL, NOISY, cap_for, cap_overrides, caps_line, change, env_row, globs, judge, new_limits, noise_file, old_caps, parse_caps, runs_dir
+from compare import DEFAULT_REL, NOISY, cap_for, cap_overrides, caps_line, change, env_row, globs, judge, new_limits, noise_file, parse_caps, runs_dir
 
 
 def how_we_know(goals):
@@ -275,12 +275,27 @@ def added_code(repo, sha):
     return n
 
 
-def changed(repo, sha):
-    # The change since sha as one hash, the same before a commit and after it; None when nothing changed. Code not yet
-    # added counts; other untracked files don't, since a bench leaves its run files there.
-    new = [f for f in git(repo, "ls-files", "--others", "--exclude-standard").stdout.splitlines() if code(f) and (repo / f).is_file()]
-    diff = git(repo, "diff", sha).stdout + "".join(f + (repo / f).read_text(errors="ignore") for f in new)
-    return hashlib.sha256(diff.encode()).hexdigest()[:16] if diff else None
+def tree(repo, sha=None):
+    # The tree as it stands, read before any row runs and without writing to the repo.
+    #   key: HEAD, what's uncommitted or untracked and the repos it links: this tree's last run is read back while it holds;
+    #   change: the change since sha, the same before a commit and after it, None when nothing changed. Code not yet
+    #     added counts; other untracked files don't, since a bench leaves its run files there;
+    #   dirty: anything uncommitted or untracked at all.
+    untracked = git(repo, "ls-files", "--others", "--exclude-standard").stdout
+    new = [f for f in untracked.splitlines() if code(f) and (repo / f).is_file()]
+    diff = git(repo, "diff", sha).stdout + "".join(f + (repo / f).read_text(errors="ignore") for f in new) if sha else ""
+    return {"key": tree_key(repo, untracked), "change": hashlib.sha256(diff.encode()).hexdigest()[:16] if diff else None,
+            "dirty": bool(git(repo, "status", "--porcelain").stdout.strip())}
+
+
+def tree_key(repo, untracked=None):
+    untracked = git(repo, "ls-files", "--others", "--exclude-standard").stdout if untracked is None else untracked
+    h = hashlib.sha256(git(repo, "rev-parse", "HEAD").stdout.encode() + git(repo, "diff", "HEAD", "--binary").stdout.encode())
+    if untracked.strip():
+        h.update(untracked.encode() + subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=repo, input=untracked,
+                                                     capture_output=True, text=True).stdout.encode())
+    h.update(siblings_key(repo).encode())
+    return h.hexdigest()
 
 
 def paths(where):
@@ -309,7 +324,7 @@ def look(repo, sha, notes):
         if len(rows) != 1 or not saw.strip():
             sys.exit(f'no_such_row: fium done --by-hand "{words}": name one row checked by hand by words from its metric, then what you looked at. '
                      f"The rows: {'; '.join(by_hand) or 'none'}")
-        have[rows[0]] = {"saw": saw.strip(), "change": changed(repo, sha)}
+        have[rows[0]] = {"saw": saw.strip(), "change": tree(repo, sha)["change"]}
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
 
@@ -388,7 +403,7 @@ def done_main(a):
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["uncontracted"] or res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha,
-                 full="\n".join(said).splitlines(), tree=this_tree(repo))
+                 full="\n".join(said).splitlines(), key=res["tree"])
     if a.json:
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
     if code:
@@ -418,13 +433,13 @@ def verdict_file(repo):
     return runs_dir(repo) / "verdicts.json"
 
 
-def save_verdict(repo, code, lines, unmet=(), base=None, full=None, tree=None):
+def save_verdict(repo, code, lines, unmet=(), base=None, full=None, key=None):
     # The last verdict per checkout, kept outside the repo (K3): what a turn-end check reads when the output was filtered.
     f = verdict_file(repo)
     have = json.loads(f.read_text()) if f.exists() else {}
     have[str(Path(repo).resolve())] = {"code": code, "head": git(repo, "rev-parse", "HEAD").stdout.strip(),
                                        "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "said": [l for l in lines if not l.startswith(("fium done:", "  "))][-6:],
-                                       "unmet": list(unmet), "base": base, "lines": full, "tree": tree}
+                                       "unmet": list(unmet), "base": base, "lines": full, "tree": key}
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
 
@@ -441,29 +456,19 @@ def reprint(repo):
         print("no_verdict: fium done hasn't judged this checkout yet; run fium done")
         return 1
     print("\n".join(v["lines"]))
-    if v.get("tree") != this_tree(repo):
+    if v.get("tree") != tree_key(repo):
         print(f"stale_verdict: the tree changed since this verdict ({v['at']}); run fium done to judge it as it is now")
         return v["code"] or 3
     return v["code"]
 
 
-def this_tree(repo):
-    # The tree as it stands: HEAD, what's uncommitted and what's untracked, read without writing to the repo.
-    h = hashlib.sha256(git(repo, "rev-parse", "HEAD").stdout.encode() + git(repo, "diff", "HEAD", "--binary").stdout.encode())
-    new = git(repo, "ls-files", "--others", "--exclude-standard").stdout
-    if new.strip():
-        h.update(new.encode() + subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=repo, input=new, capture_output=True, text=True).stdout.encode())
-    h.update(siblings_key(repo).encode())
-    return h.hexdigest()
-
-
-def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_contract=False, full=False):
+def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, need_contract=False, full=False):
     # Every How we know row at sha and now, printed under its goal; returns what blocks, what grew and each verdict.
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = how_we_know(goals)
-    dirty = bool(git(repo, "status", "--porcelain").stdout.strip())
     # Read before any row runs: a bench may write into the tree.
-    now_change, saw, unseen, still_open = changed(repo, sha), looked(repo, sha)[1], [], []
+    now_tree = tree(repo, sha)
+    now_change, saw, unseen, still_open = now_tree["change"], looked(repo, sha)[1], [], []
     label = {}
     for r in rows:
         label.setdefault(r["cmd"], r["metric"])
@@ -487,15 +492,15 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
     for r in rows:
         r["idle"] = bool(idle(r))
     rows_run = [r for r in rows if not r["idle"]]
-    cmds = list(dict.fromkeys(r["cmd"] for r in rows_run if r["cmd"] and (not r["kind"] or r["kind"] == "costly" and costly)))
+    cmds = list(dict.fromkeys(r["cmd"] for r in rows_run if r["cmd"] and (not r["kind"] or r["kind"] == "costly" and with_costly)))
     costly = {r["cmd"] for r in rows if r["kind"] == "costly"}
     noisy = lambda c, x: [n for n, m in measure(x, label[c])["metrics"].items() if m.get("noisy", m.get("kind", "time") in NOISY)]
     # A tree measured last time reads the same again: its commands are read from that run. Not a timing, which measures
     # the machine as it is now, nor live state or an agent eval, whose base is measured fresh each time (at_base).
     here_file = runs_dir(repo) / "done-here.raw.json"
-    last = json.loads(here_file.read_text()) if here_file.exists() else {}
-    last = {c: x for c, x in last.get("raw", {}).items() if c in label and c not in costly and c not in live and not noisy(c, x)} \
-        if last.get("tree") == this_tree(repo) else {}
+    kept_here = json.loads(here_file.read_text()) if here_file.exists() else {}
+    reused = {c: x for c, x in kept_here.get("raw", {}).items() if c in label and c not in costly and c not in live and not noisy(c, x)} \
+        if kept_here.get("tree") == now_tree["key"] else {}
     nf = noise_file(repo)
     noise = json.loads(Path(nf).read_text()) if nf else {}
     rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)
@@ -505,7 +510,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
     at = [c for c in cmds if c not in read and c not in fresh]
     # An agent eval's base runs every time anyway, so a timing in it is read here right after.
     have = {**at_base(repo, sha, at, costly, now, lambda c, x: c in costly and noisy(c, x)), **read}
-    raw = {c: now.get(c) or last.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
+    raw = {c: now.get(c) or reused.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
     # A timing is judged against the kept base first. Only one that reads worse or too close to call has the base timed
     # again, with now right after it, so the load both see is the same: a machine's load drifts over a day.
     def off(c):
@@ -520,12 +525,14 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
     new_row = {c for c in cmds if c in fresh and c not in base}
     base.update({c: {"ok": True, "s": 0, "metrics": {}, "limits": {}} for c in new_row})
     here_file.parent.mkdir(parents=True, exist_ok=True)
-    here_file.write_text(json.dumps({"tree": this_tree(repo), "raw": {c: x for c, x in raw.items() if c not in live and x["code"] == 0}}))
+    # Saved as the tree stands after its rows ran, run files they left included, so the next run on it matches.
+    after = tree_key(repo)
+    here_file.write_text(json.dumps({"tree": after, "raw": {c: x for c, x in raw.items() if c not in live and x["code"] == 0}}))
     here = {c: measure(x, label[c]) for c, x in raw.items()}
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
     let = accepted(repo, sha)[1]
-    print(f"fium done: {'this tree' if dirty else 'HEAD'} against {branch} at {sha[:7]}")
+    print(f"fium done: {'this tree' if now_tree['dirty'] else 'HEAD'} against {branch} at {sha[:7]}")
     for name, rel_path in unmeasured_siblings(repo):
         print(f"{name} is linked from {rel_path}: its changes aren't measured here; judge them in that repo.")
     # The contract comes first: what the change set out to do, each result met once its command passes here.
@@ -536,8 +543,8 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
     for i in items:
         # A command a row ran here already says the same thing again.
         x = raw.get(i["cmd"]) or execute(i["cmd"], repo)
-        last = (x["out"] + x["err"]).strip().splitlines()[-1:] or [""]
-        print(f"  {'met' if not x['code'] else 'not met':>9}  {i['what']}" + (f": {last[0][:80]}" if x["code"] else ""))
+        tail = (x["out"] + x["err"]).strip().splitlines()[-1:] or [""]
+        print(f"  {'met' if not x['code'] else 'not met':>9}  {i['what']}" + (f": {tail[0][:80]}" if x["code"] else ""))
         unmet += [i["what"]] if x["code"] else []
     # Each row shows under its goal's name from the Goals list, so nobody has to look a number up.
     titles = dict(re.findall(r"^(\d+)\.\s+\*\*(.+?)\.?\*\*", metrics_table(goals)[0], re.M))
@@ -760,8 +767,6 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
     if edits:
         print(f"This change edits what judges it: {'; '.join(edits)}. The user OKs it, or put it back.")
         asks.append("judge")
-    if old_caps(goals):
-        print(f"GOALS.md's Caps line uses the old digits. Write it in words: {caps_line(caps)}")
     if pending and not (blocked or hard):
         print(f"Not measured yet: {', '.join(dict.fromkeys(pending))} (costly). It isn't done until they run, or the user says they needn't.")
     if unmeasured:
@@ -777,4 +782,4 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>". '
               "Or the user says it needn't.")
     return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
-            "other_model": other_model, "failed": failed, "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}}
+            "other_model": other_model, "failed": failed, "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "tree": after}

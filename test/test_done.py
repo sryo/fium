@@ -155,6 +155,12 @@ json.dump(run, open("run.json", "w"))
         self.bare("--costly"); self.bare("--costly")
         self.assertEqual(runs(), 5, "the changed tree's count once, a timing each time: it measures the machine as it is now")
 
+    def test_an_untracked_file_a_row_reads_is_part_of_the_tree(self):
+        self.write(**{"GOALS.md": GOALS + "| 8 | fixture | x | `cat f.txt` |\n", "f.txt": "1\n"})
+        self.assertIn("new  fixture: 1", self.done()[1])
+        self.write(**{"f.txt": "2\n"})
+        self.assertIn("new  fixture: 2", self.done()[1], "a changed fixture is read again")
+
     def test_w6_nothing_changed_needs_no_look_and_a_row_is_named_by_its_words(self):
         self.bare("--start")
         code, out = self.bare("--costly")
@@ -267,13 +273,6 @@ json.dump(run, open("run.json", "w"))
             got, out = self.done("--costly")
             self.assertEqual(got, code, f"{line} m:{out_m} l:{out_l}\n{out}")
             self.assertIn(says, out, line)
-
-    def test_old_digit_caps_still_hold_and_done_shows_them_in_words(self):
-        self.base(**{"GOALS.md": GOALS.replace("Caps: `count=ask log*=ask+10% answer*=ask`", "Caps: `n2 log*=1 answer*=3`")})
-        self.write(**{"m.py": "print(6)"})
-        code, out = self.done()
-        self.assertEqual(code, 1, "answer*=3 is still hard\n" + out)
-        self.assertIn("Caps: `count=ask loc=ask log*=ask+10% answer*=hard`", out, "the line to write instead, copy-ready")
 
     def test_a_number_that_should_rise_says_dropped_not_grew(self):
         score = R.replace('{n: {"dir": "lower", "kind": "count", "samples": [v]} for n, v in {"rules": 3, "size": 9, "extra": 1}.items()}',

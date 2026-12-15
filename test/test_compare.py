@@ -172,12 +172,6 @@ class Compare(unittest.TestCase):
         self.assertEqual(cap_for("x", "bytes", parse_caps("Caps: `bytes=ask all=hard`")), ("hard", 0, 0))
         self.assertEqual(cap_for("x", "bytes", parse_caps("")), ("ask", 0, 0), "no line: ask on any growth")
 
-    def test_old_digit_caps_read_as_the_words_they_meant(self):
-        sys.path.insert(0, str(FIUM.parent)); from compare import parse_caps
-        old = parse_caps("Caps: `q3 k2 n2 b1 t1:25 t.js*=2 m*=1 z*=0`")
-        new = parse_caps("Caps: `quality=hard tokens=ask count=ask loc=ask bytes=ask+10% time=ask+25% t.js*=ask m*=ask+10% z*=free`")
-        self.assertEqual(old, new)
-
     def test_a_caps_word_fium_doesnt_know_says_which_it_takes(self):
         sys.path.insert(0, str(FIUM.parent)); from compare import parse_caps
         with self.assertRaises(SystemExit) as e:

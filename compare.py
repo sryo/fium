@@ -96,26 +96,16 @@ def judge(name, base, run, rel, limit, abs_=0, cap=("ask", 0, 0)):
 CAP_LINE = re.compile(r"^\s*(?:Caps|Topes):\s*`?([^`\n]+)`?", re.M | re.I)
 CAP_ENTRY = re.compile(r"(\w+)(?:\+(\d+(?:\.\d+)?)(%?))?")
 KINDS = ("quality", "tokens", "count", "loc", "bytes", "time")
-# The digits Caps first used, like chmod's: a letter per kind and 3 hard, 2 ask, 1 ask+10%, 0 free; ":25" a percent.
-OLD_KINDS = {"q": ["quality"], "k": ["tokens"], "n": ["count", "loc"], "b": ["bytes"], "t": ["time"]}
-OLD_LEVEL = re.compile(r"([0-3])(?::(\d+(?:\.\d+)?))?")
 
 
 def parse_caps(text):
     # "all=ask quality=hard bytes=ask+10% time=ask+200 t.js*=ask": a level per kind word, `all`, or metric glob,
     # read left to right; for each number the last entry that matches it wins. Only ask takes a margin, a percent
-    # or an amount. Returns [(key, (level, pct, amount))]; a line in the old digits reads as what it meant.
+    # or an amount. Returns [(key, (level, pct, amount))].
     m = CAP_LINE.search(text or "")
     out = []
     for tok in (m.group(1).split() if m else []):
         key, eq, val = tok.rpartition("=")
-        old = OLD_LEVEL.fullmatch(val) if eq else (tok[0] in OLD_KINDS and OLD_LEVEL.fullmatch(tok[1:]))
-        if old:
-            lvl, pct = old.groups()
-            level = {"3": "hard", "0": "free"}.get(lvl, "ask")
-            pct = float(pct) / 100 if pct else 0.10 if lvl == "1" else 0
-            out += [(k, (level, pct if level == "ask" else 0, 0)) for k in ([key] if eq else OLD_KINDS[tok[0]])]
-            continue
         e = CAP_ENTRY.fullmatch(val) if eq else None
         if not e or e.group(1) not in ("hard", "ask", "free"):
             sys.exit(f"bad_caps: Caps: {tok!r} isn't kind=level; the level is hard, ask or free: write it like `all=ask bytes=ask+10% t.js*=hard` in GOALS.md")
@@ -127,14 +117,9 @@ def parse_caps(text):
 
 
 def caps_line(caps):
-    # The line in words, to write in place of an old digit one.
+    # The line as GOALS.md writes it.
     word = lambda c: c[0] + (f"+{c[1] * 100:g}%" if c[1] else f"+{c[2]:g}" if c[2] else "")
     return "Caps: `" + " ".join(f"{k}={word(c)}" for k, c in caps) + "`"
-
-
-def old_caps(text):
-    m = CAP_LINE.search(text or "")
-    return bool(m and any(OLD_LEVEL.fullmatch(t.rpartition("=")[2] if "=" in t else t[1:]) for t in m.group(1).split()))
 
 
 def cap_overrides(caps):
