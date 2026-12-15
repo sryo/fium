@@ -396,7 +396,7 @@ def check_quiet(root):
     own = root / "bench" / "checks"
     for line in own.read_text().splitlines() if own.is_file() else []:
         if re.match(r"\s*(npm (run )?test|pytest|python3? -m (unittest|pytest)|node --test|make test)\b", line):
-            out.append(finding("L5", "warn", "bench/checks", f"{line.strip()} runs on every fium check --all, whatever changed",
+            out.append(finding("L5", "warn", "bench/checks", f"{line.strip()} runs on every fium check, whatever changed",
                                f"when <the globs it tests>: {line.strip()}"))
     for f in filter(checks, files):
         text, rel = f.read_text(errors="ignore"), str(f.relative_to(root))

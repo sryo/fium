@@ -32,7 +32,7 @@ The smallest way to try it: "Bring perch in line". The agent fixes what the chec
 To see where your repos stand yourself:
 ```bash
 fium done --skip-live  # leave live checks open while you work
-fium check --own .  # include this project’s bench/checks
-fium check --all ~/Documents  # every repo with its bench/checks; --rules for the rules alone
+fium check .  # the rules and this project's bench/checks; --rules for the rules alone
+fium check --all ~/Documents  # every repo
 fium status
 ```

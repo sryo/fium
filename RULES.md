@@ -8,7 +8,7 @@ How every project here is laid out, measured and improved. Each rule has an id f
 - **F1 ✓** Every project has `AGENTS.md` (never `AGENT.md`) with how it's built and tested, `README.md` (R), `GOALS.md` (G), `LICENSE`, sryo's by default, and a `.gitignore` that lists `.DS_Store`.
 - **F2 ✓** `CLAUDE.md` is a symlink to `AGENTS.md`.
 - **F3** AGENTS.md says how to run the tests, in a code block under a heading that names testing (`## Test`, `## Pruebas`).
-- **F4 ✓** A project's own checks go in `bench/checks`, one command per line; `fium check --all` fails the project when one fails. A line `when <glob> …: <command>` runs only when the change since the base branch touches a file a glob matches.
+- **F4 ✓** A project's own checks go in `bench/checks`, one command per line; `fium check` fails the project when one fails, unless `--rules`. A line `when <glob> …: <command>` runs only when the change since the base branch touches a file a glob matches.
 
 ## Goals (G)
 - **G1** GOALS.md says what the project is for, what is never traded, its goals numbered in priority order, how each is measured, and its non-goals, under any headings in any language.

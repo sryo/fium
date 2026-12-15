@@ -56,7 +56,8 @@ def make(root, **over):
 
 
 def check(root, env=None):
-    r = subprocess.run([sys.executable, str(FIUM), "check", "--json", str(root)], capture_output=True, text=True,
+    # --rules: a fixture's bench/checks run only in the tests about them.
+    r = subprocess.run([sys.executable, str(FIUM), "check", "--rules", "--json", str(root)], capture_output=True, text=True,
                        env={**os.environ, **(env or {})})
     return r.returncode, json.loads(r.stdout)
 
@@ -313,7 +314,7 @@ Cosas.
         make(self.root, **{"bench/checks": "touch ran\n"})
         other = self.root.parent / "other"
         make(other, **{"bench/checks": "touch ran\n"})
-        r = subprocess.run([sys.executable, str(FIUM), "check", "--own", str(self.root)], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(FIUM), "check", str(self.root)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.root / "ran").exists())
         self.assertFalse((other / "ran").exists())
@@ -338,10 +339,16 @@ Cosas.
         self.assertEqual(list(json.loads(r.stdout)), ["demo"])
         self.assertFalse((self.root / "ran").exists())
 
-    def test_rules_needs_all(self):
+    def test_rules_runs_no_bench_checks_in_one_repo_either(self):
+        make(self.root, **{"bench/checks": "touch ran\nfalse\n"})
         r = subprocess.run([sys.executable, str(FIUM), "check", "--rules", str(self.root)], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.returncode, 0, r.stdout)
         self.assertFalse((self.root / "ran").exists())
+        r = subprocess.run([sys.executable, str(FIUM), "check", str(self.root)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, "plain check runs the repo's own checks")
+        self.assertTrue((self.root / "ran").exists())
+        self.assertEqual(subprocess.run([sys.executable, str(FIUM), "check", "--own", str(self.root)], capture_output=True).returncode, 2,
+                         "--own is gone: plain check already runs them")
 
     def test_a_check_with_globs_runs_only_when_the_change_touches_them(self):
         make(self.root, **{"bench/checks": "when src/*.py: sh -c 'echo transcripts lack the field >&2; exit 1'\n"})

@@ -19,10 +19,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="check a project against the ✓ rules in RULES.md; exit 1 on an error")
     c.add_argument("path", nargs="?", default=".")
-    scope = c.add_mutually_exclusive_group()
-    scope.add_argument("--all", action="store_true", help="check all repos under path including their own checks")
-    scope.add_argument("--own", action="store_true", help="include only this project's bench/checks alongside the rules")
-    c.add_argument("--rules", action="store_true", help="with --all: only the rules, never a repo's bench/checks")
+    c.add_argument("--all", action="store_true", help="every repo under path, each beside the others")
+    c.add_argument("--rules", action="store_true", help="only the rules, never a repo's own bench/checks")
     c.add_argument("--json", action="store_true")
     sv = sub.add_parser("survey", help="report rule failures, template drift and rule citations across the repos under a folder")
     sv.add_argument("path", nargs="?", default="~/Documents")
@@ -97,8 +95,6 @@ def main():
         f = getattr(import_module(mod), fn)
         return f(a) if takes else f()
     from check import check, own_checks, repos_under
-    if a.rules and not a.all:
-        ap.error("--rules goes with --all")
     base = Path(a.path).expanduser()
     if a.all:
         # Each repo's checks run beside the others', so the slowest repo sets the time, not their sum.
@@ -107,7 +103,7 @@ def main():
         with ThreadPoolExecutor() as pool:
             res = dict(zip((d.name for d in repos), pool.map(lambda d: check(d) + ([] if a.rules else own_checks(d)), repos)))
     else:
-        res = check(base) + (own_checks(base) if a.own else [])
+        res = check(base) + ([] if a.rules else own_checks(base))
     if a.json:
         print(json.dumps(res))
     else:
@@ -118,7 +114,6 @@ def main():
                 print(f"  {f['level']} {f['rule']} {f['file']}: {f['msg']} -> {f['fix']}")
     flat = [f for fs in res.values() for f in fs] if a.all else res
     sys.exit(1 if any(f["level"] == "error" for f in flat) else 0)
-
 
 
 if __name__ == "__main__":
