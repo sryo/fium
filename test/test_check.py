@@ -472,6 +472,26 @@ Cosas.
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("exists", again.stderr)
 
+    def test_template_text_left_in_fails_once_the_project_has_a_commit(self):
+        # A project kept the template's "DO THING" and "what is measured" lines and still passed with nothing built.
+        r = subprocess.run([sys.executable, str(FIUM), "new", "zebra"], capture_output=True, text=True, cwd=self.tmp.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        root = Path(self.tmp.name) / "zebra"
+        code, f = check(root)
+        hits = [x for x in f if x["msg"].startswith("unfilled_template:")]
+        self.assertEqual((code, {x["level"] for x in hits}), (0, {"warn"}), "a fresh fium new may still pass")
+        self.assertEqual({x["file"] for x in hits}, {"GOALS.md", "README.md"})
+        self.assertTrue(any("DO THING" in x["msg"] for x in hits), hits)
+        self.assertTrue(any("what is measured" in x["msg"] for x in hits), hits)
+        g = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, check=True)
+        g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start")
+        code, f = check(root)
+        self.assertEqual(code, 1)
+        self.assertEqual({x["level"] for x in f if x["msg"].startswith("unfilled_template:")}, {"error"})
+        (root / "README.md").write_text("# zebra\n\nzebra stripes things.\n\n## Use\n```bash\nzebra go\n```\n")
+        self.assertNotIn("README.md", {x["file"] for x in check(root)[1] if x["msg"].startswith("unfilled_template:")},
+                         "headings it keeps are the project's own")
+
     def test_new_project_leaves_the_caps_to_the_owner(self):
         r = subprocess.run([sys.executable, str(FIUM), "new", "zebra"], capture_output=True, text=True, cwd=self.tmp.name)
         self.assertRegex(r.stdout, r"Caps:.*ask", "the template's Caps line is a default only the user may change (K6)")

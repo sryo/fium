@@ -90,6 +90,32 @@ def check_goals(root):
     return out
 
 
+TEMPLATES = Path(__file__).resolve().parent / "templates"
+# Template lines a project keeps as its own: headings, fences, the table's header, the Caps line, the goals' order.
+KEPT = re.compile(r"\s*$|#|```|\|[-| ]*$|\| Goal \||Caps:|When two goals conflict")
+
+
+def check_template_text(root):
+    # A line fium new copied and nobody rewrote is a promise still unwritten. A fresh fium new, with no commit yet, may
+    # still pass; once the project has a commit it's an error.
+    out = []
+    committed = None
+    for name in ("GOALS.md", "README.md"):
+        p, t = root / name, TEMPLATES / name
+        if not (p.is_file() and t.is_file()):
+            continue
+        lines = p.read_text().splitlines()
+        tmpl = [re.compile(re.escape(l).replace("NAME", r"\S+")) for l in t.read_text().splitlines() if not KEPT.match(l)]
+        left = [x for x in lines if any(t.fullmatch(x) for t in tmpl)]
+        if left:
+            if committed is None:
+                committed = not git(root, "rev-parse", "-q", "--verify", "HEAD").returncode
+            out.append(finding("F1", "error" if committed else "warn", name,
+                               "unfilled_template: still the template's: " + ", ".join(repr(l[:40]) for l in left),
+                               "replace each with this project's own words, or cut it"))
+    return out
+
+
 USAGE = re.compile(r"^(#{2,3}) (?:use|usage|uso|using|how to use|commands|comandos)\b.*$", re.I | re.M)
 TEST_RUN = re.compile(r"unittest|pytest|node --test|npm (?:run )?test|go test|cargo test|make test|bun test|vitest|jest")
 
@@ -368,5 +394,5 @@ def check_quiet(root):
 
 def check(root):
     root = Path(root).resolve()
-    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root) + check_errors(root)
+    return check_files(root) + check_template_text(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root) + check_errors(root)
 
