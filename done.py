@@ -346,7 +346,7 @@ def done_main(a):
     def tee(*x, **kw):
         said.append(" ".join(map(str, x)))
         a.json or print(*x, **kw)
-    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, reuse=bool(a.by_hand or a.accept), need_contract=True)
+    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, need_contract=True)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["uncontracted"] or res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha)
@@ -404,7 +404,7 @@ def this_tree(repo):
     return h.hexdigest()
 
 
-def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=False, need_contract=False):
+def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_contract=False):
     # Every How we know row at sha and now, printed under its goal; returns what blocks, what grew and each verdict.
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = how_we_know(goals)
@@ -436,12 +436,13 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
     rows_run = [r for r in rows if not r["idle"]]
     cmds = list(dict.fromkeys(r["cmd"] for r in rows_run if r["cmd"] and (not r["kind"] or r["kind"] == "costly" and costly)))
     costly = {r["cmd"] for r in rows if r["kind"] == "costly"}
-    # Saying what was looked at changes nothing a command measures: a tree measured last time is read from that run.
-    here_file = runs_dir(repo) / "done-here.raw.json"
-    last = json.loads(here_file.read_text()) if reuse and here_file.exists() else {}
-    # A costly row's base is measured fresh each time (at_base), so its now is too.
-    last = {c: x for c, x in last.get("raw", {}).items() if c not in costly and c not in live} if last.get("tree") == this_tree(repo) else {}
     noisy = lambda c, x: [n for n, m in measure(x, label[c])["metrics"].items() if m.get("noisy", m.get("kind", "time") in NOISY)]
+    # A tree measured last time reads the same again: its commands are read from that run. Not a timing, which measures
+    # the machine as it is now, nor live state or an agent eval, whose base is measured fresh each time (at_base).
+    here_file = runs_dir(repo) / "done-here.raw.json"
+    last = json.loads(here_file.read_text()) if here_file.exists() else {}
+    last = {c: x for c, x in last.get("raw", {}).items() if c in label and c not in costly and c not in live and not noisy(c, x)} \
+        if last.get("tree") == this_tree(repo) else {}
     nf = noise_file(repo)
     noise = json.loads(Path(nf).read_text()) if nf else {}
     rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)

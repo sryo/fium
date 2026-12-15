@@ -136,17 +136,20 @@ json.dump(run, open("run.json", "w"))
         self.git("checkout", "-q", "-b", "feature"); self.git("commit", "-qam", "edit")
         self.assertEqual(self.bare("--costly")[0], 0, "committing the tree that was looked at changes nothing")
 
-    def test_w6_saying_what_was_looked_at_reuses_this_trees_last_run(self):
-        self.write(**{".gitignore": "d.txt\nn.txt\n", "m.py": "open('n.txt', 'a').write('x')\nprint(5)"})
+    def test_a_tree_just_measured_is_read_from_its_last_run(self):
+        self.write(**{".gitignore": "d.txt\nn.txt\n", "t.py": "open('n.txt', 'a').write('x')"})
         runs = lambda: len((self.d / "n.txt").read_text())
         self.bare("--costly")
         self.done("--costly")
         self.assertEqual(runs(), 1, "a look at a tree just measured doesn't measure it again")
         self.bare("--costly")
-        self.assertEqual(runs(), 2, "done alone measures again")
-        self.write(**{"m.py": "open('n.txt', 'a').write('x')\nprint(5)\n"})
+        self.assertEqual(runs(), 1, "nor does done alone: a count reads the same on the same tree")
+        self.write(**{"t.py": "open('n.txt', 'a').write('x')\n"})
         self.done("--costly")
-        self.assertEqual(runs(), 3, "a tree that changed is measured again")
+        self.assertEqual(runs(), 2, "a tree that changed is measured again")
+        self.write(**{"m.py": "open('n.txt', 'a').write('x')\nprint(5)"})
+        self.bare("--costly"); self.bare("--costly")
+        self.assertEqual(runs(), 5, "the changed tree's count once, a timing each time: it measures the machine as it is now")
 
     def test_w6_nothing_changed_needs_no_look_and_a_row_is_named_by_its_words(self):
         self.bare("--start")
