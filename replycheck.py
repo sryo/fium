@@ -23,12 +23,26 @@ def found(text, ids):
 def turn_text(lines):
     # What the assistant wrote since the user last spoke; a tool result is a user entry too, but not theirs.
     out = []
-    for _, m, _, texts in recent_entries(lines):
-        if m.get("role") == "user" and texts:
+    for row, m, _, texts in lines if isinstance(lines, list) and lines and isinstance(lines[0], tuple) else recent_entries(lines):
+        if by_user(row, m, texts):
             out = []
         elif m.get("role") == "assistant":
             out += texts
     return "\n".join(out)
+
+
+def uses_fium(cwd, entries):
+    # Where a fium id means something: the project's AGENTS.md or GOALS.md mentions fium, or this turn ran it.
+    here = top(cwd)
+    for name in ("AGENTS.md", "GOALS.md"):
+        try:
+            with open(here / name, errors="ignore") as f:
+                if "fium" in f.read().lower():
+                    return True
+        except OSError:
+            pass
+    return any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"
+               and re.search(r"\bfium\b", (b.get("input") or {}).get("command", "")) for _, _, blocks, _ in entries for b in blocks)
 
 
 def saved_for(checkout):
@@ -40,7 +54,7 @@ def saved_for(checkout):
 def landed_unheard(lines, saved=None, cwd="."):
     # The verdict the last landing of this turn went in on while fium done said it isn't done (see transcript.unheard), unless
     # a fium done in the background hasn't reported yet, or the hook already sent this verdict back.
-    entries = list(recent_entries(lines))
+    entries = lines if lines and isinstance(lines[0], tuple) else list(recent_entries(lines))
     if waiting(entries):
         return None
     told = " ".join(t for _, _, _, texts in entries for t in texts if t.startswith("Stop hook feedback"))
@@ -70,30 +84,28 @@ def verdict(hook, ids, left=None, saved=None):
     # stop_hook_active: this turn end follows a reply the hook already sent back; once is enough.
     if hook.get("stop_hook_active"):
         return None
-    path = Path(hook.get("transcript_path", ""))
+    path, cwd = Path(hook.get("transcript_path", "")), hook.get("cwd") or "."
     try:
-        landed = landed_unheard(path, saved or saved_for, hook.get("cwd") or ".")
+        entries = list(recent_entries(path)) if path.is_file() else []
     except OSError:
-        landed = None
+        entries = []
+    landed = landed_unheard(entries, saved or saved_for, cwd) if entries else None
     if landed:
         return {"decision": "block", "reason": "This change went in while fium done's last word on it (saved %s) was that it isn't done: %s "
                 "Tell the user plainly that it isn't done and what is left, then fix it and run fium done again, or ask them whether "
                 "it can go in as it is." % (landed.get("at"), quoted(landed))}
     text = hook.get("last_assistant_message")
     if text is None:
-        try:
-            if not path.stat().st_size:
-                return None
-            text = turn_text(path)
-        except OSError:
+        if not entries:
             return None
+        text = turn_text(entries)
     # A turn ends only when the contract is met or the agent asks what only the user can answer.
     unmet = (left or (lambda: open_items(hook.get("cwd"))))()
     if unmet and "?" not in text.strip().split("\n\n")[-1]:
         return {"decision": "block", "reason": "The contract for this change isn't met: %s. Keep going until fium done shows each one "
                 "met, or end on the question only the user can answer." % "; ".join(unmet)}
     hits = list(dict.fromkeys(found(text, ids)))
-    if not hits:
+    if not hits or not uses_fium(cwd, entries):
         return None
     return {"decision": "block", "reason": "Your reply to the user has %s. Say it again in their words: a rule by what it says, a goal by its name, "
             "a cap by what it allows. Correct it in one short message, not a repeat of the whole reply. If one of these isn't a fium id, say so and stop."

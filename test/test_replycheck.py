@@ -9,6 +9,7 @@ def landed_unheard(*a):
     v = replycheck.landed_unheard(*a)
     return v and quoted(v)
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IDS = {"P1", "L3", "W4", "W7", "K5", "G2"}
 
 
@@ -49,12 +50,26 @@ class ReplyCheck(unittest.TestCase):
         self.assertEqual(turn_text(lines), "first\nlast")
 
     def test_a_hit_blocks_once_and_says_how_to_fix_it(self):
-        v = verdict({"last_assistant_message": "rule W4 applies"}, IDS)
+        v = verdict({"last_assistant_message": "rule W4 applies", "cwd": ROOT}, IDS)
         self.assertEqual(v["decision"], "block")
         self.assertIn("W4", v["reason"])
         self.assertIn("by what it says", v["reason"])
         self.assertIsNone(verdict({"last_assistant_message": "rule W4 applies", "stop_hook_active": True}, IDS))
         self.assertIsNone(verdict({"last_assistant_message": "the rule about telling things in your words applies"}, IDS))
+
+    def test_ids_are_checked_only_where_fium_is_in_use(self):
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, ".git"))
+            hook = {"last_assistant_message": "The C1 level and the F1 test pass.", "cwd": t}
+            self.assertIsNone(verdict(hook, IDS | {"C1", "F1"}, lambda: []), "another project's C1 and F1 are its own")
+            f = os.path.join(t, "s.jsonl")
+            with open(f, "w") as out:
+                out.write("\n".join([entry("user", text("check it")), use("c", "fium check ."), res("c", "0 errors")]) + "\n")
+            self.assertIn("C1", verdict({**hook, "transcript_path": f}, IDS | {"C1", "F1"}, lambda: [])["reason"], "the turn ran fium")
+            os.unlink(f)
+            with open(os.path.join(t, "AGENTS.md"), "w") as out:
+                out.write("# shop\nA change is done when `fium done` says so.\n")
+            self.assertIn("C1", verdict(hook, IDS | {"C1", "F1"}, lambda: [])["reason"], "the project follows fium")
 
 
 def use(i, cmd):
@@ -197,7 +212,7 @@ class Landing(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         with tempfile.NamedTemporaryFile("w") as f:
-            hook = {"transcript_path": f.name, "last_assistant_message": "ok", "cwd": "/r"}
+            hook = {"transcript_path": f.name, "last_assistant_message": "ok", "cwd": ROOT}
             saved = lambda repo: saved_at(1)
             self.assertIsNone(verdict(hook, IDS, lambda: [], saved))
             f.write(timed(entry("user", text("go")), 0) + "\r\n" + timed(use("d", "fium done"), 1) + "\n")
@@ -233,6 +248,7 @@ class Cli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             run = lambda hook: subprocess.run([sys.executable, str(fium), "replycheck"], input=json.dumps(hook), capture_output=True,
                                               text=True, cwd=t, env={**os.environ, "FIUM_HOME": t})
+            Path(t, "AGENTS.md").write_text("A change is done when `fium done` says so.\n")
             r = run({"last_assistant_message": "rule W4 applies", "cwd": t})
             self.assertEqual(r.returncode, 0)
             self.assertEqual(json.loads(r.stdout)["decision"], "block")
