@@ -3,10 +3,11 @@ that landed a change while fium done's last word on it was that it isn't done (W
 import json, os, re, sys
 from pathlib import Path
 
-from transcript import NOT_DONE, by_user, recent_entries, top, unheard, waiting
+from transcript import MERGES, NOT_DONE, by_user, landing, recent_entries, top, unheard, waiting
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
+EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
 def rule_ids():
@@ -43,6 +44,18 @@ def uses_fium(cwd, entries):
             pass
     return any(isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"
                and re.search(r"\bfium\b", (b.get("input") or {}).get("command", "")) for _, _, blocks, _ in entries for b in blocks)
+
+
+def worked(entries):
+    # The turn edited files or landed something; answering a question does neither.
+    return any(isinstance(b, dict) and b.get("type") == "tool_use" and (b.get("name") in EDITS or MERGES.search(b.get("name", ""))
+               or b.get("name") == "Bash" and landing((b.get("input") or {}).get("command", ""))) for _, _, blocks, _ in entries for b in blocks)
+
+
+def asks(text):
+    # The reply ends on a question: a sentence that ends in ?, not a URL's query string or a ? in code.
+    last = re.sub(r"`[^`]*`|\S+://\S+", "", text.strip().split("\n\n")[-1])
+    return bool(re.search(r"\?[*_)\"'\]]*(\s|$)", last))
 
 
 def runs_dir(checkout):
@@ -112,9 +125,9 @@ def verdict(hook, ids, left=None, saved=None):
         if not entries:
             return None
         text = turn_text(entries)
-    # A turn ends only when the contract is met or the agent asks what only the user can answer.
-    unmet = (left or (lambda: open_items(hook.get("cwd"))))()
-    if unmet and "?" not in text.strip().split("\n\n")[-1]:
+    # A turn that worked on the change ends only when the contract is met or the agent asks what only the user can answer.
+    unmet = worked(entries) and (left or (lambda: open_items(hook.get("cwd"))))()
+    if unmet and not asks(text):
         return {"decision": "block", "reason": "The contract for this change isn't met: %s. Keep going until fium done shows each one "
                 "met, or end on the question only the user can answer." % "; ".join(unmet)}
     hits = list(dict.fromkeys(found(text, ids)))

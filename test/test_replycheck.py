@@ -219,15 +219,41 @@ class Landing(unittest.TestCase):
 
     def test_a_turn_that_stops_with_the_contract_unmet_is_sent_back_unless_it_asks(self):
         left = lambda: ["empty input parses"]
-        v = verdict({"last_assistant_message": "All set."}, IDS, left)
+        hook = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": "p.py"}}), res("e", "ok"))
+        v = verdict({**hook, "last_assistant_message": "All set."}, IDS, left)
         self.assertEqual(v["decision"], "block")
         self.assertIn("empty input parses", v["reason"])
         self.assertIn("Keep going", v["reason"])
-        self.assertIsNone(verdict({"last_assistant_message": "Which parser should handle it?"}, IDS, left),
+        self.assertIsNone(verdict({**hook, "last_assistant_message": "Which parser should handle it?"}, IDS, left),
                           "a question only the user can answer is a stop the contract allows")
-        self.assertIsNone(verdict({"last_assistant_message": "All set.", "stop_hook_active": True}, IDS, left))
-        self.assertIsNone(verdict({"last_assistant_message": "All set."}, IDS, lambda: []))
+        self.assertIsNone(verdict({**hook, "last_assistant_message": "All set.", "stop_hook_active": True}, IDS, left))
+        self.assertIsNone(verdict({**hook, "last_assistant_message": "All set."}, IDS, lambda: []))
 
+    def contract_turn(self, *calls):
+        f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        f.write("\n".join([entry("user", text("how does the parser work?")), *calls, entry("assistant", text("done"))]) + "\n")
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return {"transcript_path": f.name, "cwd": ROOT}
+
+    def test_an_unmet_contract_holds_only_a_turn_that_edited_or_landed(self):
+        left = lambda: ["empty input parses"]
+        qa = self.contract_turn(use("r", "cat parser.py"), res("r", "def parse(): ..."))
+        self.assertIsNone(verdict({**qa, "last_assistant_message": "It reads one line at a time."}, IDS, left),
+                          "answering a question isn't stopping work short")
+        edited = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": "p.py"}}), res("e", "ok"))
+        self.assertIn("empty input parses", verdict({**edited, "last_assistant_message": "All set."}, IDS, left)["reason"])
+        pushed = self.contract_turn(use("p", "git push"), res("p", ""))
+        self.assertIn("empty input parses", verdict({**pushed, "last_assistant_message": "All set."}, IDS, left)["reason"])
+
+    def test_only_a_question_sentence_ends_a_turn_with_the_contract_unmet(self):
+        left = lambda: ["empty input parses"]
+        edited = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Write", "input": {"file_path": "p.py"}}), res("e", "ok"))
+        self.assertIsNotNone(verdict({**edited, "last_assistant_message": "All set: https://x.test/run?id=4&full=1"}, IDS, left),
+                             "a URL's query string isn't a question")
+        self.assertIsNotNone(verdict({**edited, "last_assistant_message": "Ran `curl 'localhost:3000/?q=1'`."}, IDS, left))
+        self.assertIsNone(verdict({**edited, "last_assistant_message": "Should it parse https://x.test/?q=1 too?"}, IDS, left))
+        self.assertIsNone(verdict({**edited, "last_assistant_message": "Which parser should handle **empty input?**"}, IDS, left))
     def test_hook_reads_the_tail_without_loading_the_whole_transcript(self):
         from pathlib import Path
         from unittest.mock import patch
