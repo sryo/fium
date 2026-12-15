@@ -5,14 +5,14 @@ How every project here is laid out, measured and improved. Each rule has an id f
 **P1 The aim.** Simple, cheap on resources, reasonably fast, never in the user's way. It settles any conflict between rules.
 
 ## Files (F)
-- **F1 ✓** Every project has `AGENTS.md` (never `AGENT.md`) with how it's built and tested, `README.md` (R), `GOALS.md` (G), `LICENSE`, sryo's by default, and a `.gitignore` that lists `.DS_Store`.
+- **F1 ✓** Every project has `AGENTS.md` (never `AGENT.md`) with how it's built and tested, `README.md` (R), `GOALS.md` (G), `LICENSE`, sryo's by default, and a `.gitignore` that lists `.DS_Store`. Once it has a commit, no line is still the template's.
 - **F2 ✓** `CLAUDE.md` is a symlink to `AGENTS.md`.
 - **F3** AGENTS.md says how to run the tests, in a code block under a heading that names testing (`## Test`, `## Pruebas`).
 - **F4 ✓** A project's own checks go in `bench/checks`, one command per line; `fium check` fails the project when one fails, unless `--rules`. `when <glob> …: <command>`, as a line there or in a Run cell (G2), runs the command only when the change since the base branch touches a file a glob matches.
 
 ## Goals (G)
 - **G1** GOALS.md says what the project is for, what is never traded, its goals numbered in priority order, how each is measured, and its non-goals, under any headings in any language.
-- **G2 ✓** Every goal has a row in the metrics table, the first Markdown table after the numbered goals: Goal | Metric | Where | Run, in any language. Where measures it, or "manual". Run is what `fium done` runs (K3): `` `cmd` ``, `` costly: `cmd` `` (only with `--costly`), `` live: `cmd` ``, any of them after `` when <glob> …: `` (F4), or by hand (a mano), passing only on `fium done --by-hand` (W6). A command's last line is a run file (K1) or a number. Every command the CLI's `--help` or the README's usage offers runs in a row, or in a test a row runs; one nothing can measure yet gets a row with Run `blocked: <why>`, which `fium done` lists without holding it.
+- **G2 ✓** GOALS.md numbers its goals, and every goal has a row in the metrics table, the first Markdown table after the numbered goals: Goal | Metric | Where | Run, in any language. Where measures it, or "manual". Run is what `fium done` runs (K3): `` `cmd` ``, `` costly: `cmd` `` (only with `--costly`), `` live: `cmd` ``, any of them after `` when <glob> …: `` (F4), or by hand (a mano), passing only on `fium done --by-hand` (W6). A command's last line is a run file (K1) or a number. A misspelt kind (`` lvie: `cmd` ``) is an error, not by hand. Every subcommand the CLI declares or the README's usage offers runs in a row, or in a test a row runs; one nothing can measure yet gets a row with Run `blocked: <why>`, which `fium done` lists without holding it.
 
 ## README (R)
 A README is for someone deciding whether they want this, and then using it. It says why it's useful and how to use it, in plain words. Use rooms, avis and perch as models.
