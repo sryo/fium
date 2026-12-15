@@ -482,6 +482,29 @@ json.dump(run, open("run.json", "w"))
         finally:
             (self.d.parent / (self.d.name + "-sib")).rmdir()
 
+    def test_a_linked_sibling_is_named_and_its_state_is_part_of_the_tree(self):
+        import shutil
+        sib = self.d.parent / (self.d.name + "-shared")
+        sib.mkdir()
+        try:
+            g = lambda *a: subprocess.run(["git", "-C", str(sib), *a], capture_output=True, text=True, check=True)
+            g("init", "-q", "-b", "main"); g("config", "user.email", "a@b"); g("config", "user.name", "a")
+            (sib / "v.txt").write_text("1\n"); g("add", "."); g("commit", "-qm", "v1")
+            (self.d / "node_modules").mkdir()
+            (self.d / "node_modules" / "shared").symlink_to(sib)
+            self.write(**{".gitignore": "d.txt\nnode_modules\n", "GOALS.md": GOALS + "| 8 | shared version | x | `cat node_modules/shared/v.txt` |\n"})
+            self.git("commit", "-qam", "linked")
+            self.write(**{"m.py": "print(4)"})
+            out = self.done()[1]
+            self.assertIn("same  shared version: 1", out)
+            self.assertNotIn("is linked from", out, "nothing changed there")
+            (sib / "v.txt").write_text("2\n")
+            out = self.done()[1]
+            self.assertIn("same  shared version: 2", out, "its change is read again, at the base and now, not from an earlier run")
+            self.assertIn(f"shared is linked from ../{sib.name}: its changes aren't measured here; judge them in that repo.", out)
+        finally:
+            shutil.rmtree(sib)
+
     def test_a_timed_base_is_measured_again_beside_now_not_read_from_an_earlier_run(self):
         # Each run of tm.py reads 10 ms slower than the last, as a machine's load drifts over a day.
         n = self.d.parent / (self.d.name + ".n")

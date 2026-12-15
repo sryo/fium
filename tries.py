@@ -106,7 +106,7 @@ def confirm(repo, rows, a):
     res = done(repo, last["base"], base_branch(repo), True)
     status, reason = outcome(res, last.get("target"), last.get("cut", False))
     if status == "keep":
-        cache = runs_dir(repo) / f"done-{head}.raw.json"
+        cache = done_module.base_cache(repo, head)
         have = json.loads(cache.read_text()) if cache.exists() else {}
         cache.write_text(json.dumps({**have, **{c: {**x, "confirmed": True} for c, x in res["raw"].items() if x["code"] == 0}}))
     else:

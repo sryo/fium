@@ -95,10 +95,45 @@ def measure(raw, name):
     return out
 
 
+def linked(repo):
+    # Dependencies linked from another repo (file:../shared): node_modules holds a link, the same at the base and now,
+    # so what changed over there is in neither side's tree. Each as (name, that repo's top).
+    nm = Path(repo) / "node_modules"
+    out = []
+    for p in sorted([*nm.glob("*"), *nm.glob("@*/*")]) if nm.is_dir() else []:
+        if p.is_symlink() and p.is_dir():
+            top = git(p.resolve(), "rev-parse", "--show-toplevel").stdout.strip()
+            if top and Path(top).resolve() != Path(repo).resolve():
+                out.append((str(p.relative_to(nm)), Path(top)))
+    return out
+
+
+def siblings_key(repo):
+    # Each linked repo's commit and what it has uncommitted, so a run of this tree or the base is read again once they move.
+    h, links = hashlib.sha256(), linked(repo)
+    for name, top in links:
+        h.update(name.encode() + git(top, "rev-parse", "HEAD").stdout.encode() + git(top, "status", "--porcelain").stdout.encode()
+                 + git(top, "diff", "HEAD").stdout.encode())
+    return h.hexdigest()[:12] if links else ""
+
+
+def base_cache(repo, sha):
+    key = siblings_key(repo)
+    return runs_dir(repo) / f"done-{sha}{'-' + key if key else ''}.raw.json"
+
+
+def unmeasured_siblings(repo):
+    # A linked repo with work its base branch doesn't have: uncommitted, or commits its base lacks.
+    for name, top in linked(repo):
+        ahead = git(top, "merge-base", "--is-ancestor", "HEAD", base_branch(top)).returncode
+        if git(top, "status", "--porcelain").stdout.strip() or ahead:
+            yield name, os.path.relpath(top, repo)
+
+
 def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False):
     # The base is measured once per commit, in a throwaway worktree beside the repo (so a test that looks for a sibling
     # checkout finds it), and kept only so the next done needn't redo it.
-    cache = runs_dir(repo) / f"done-{sha}.raw.json"
+    cache = base_cache(repo, sha)
     have = json.loads(cache.read_text()) if cache.exists() else {}
     # A costly row runs against the live world (a browser's tabs, a model), so its base is measured now, beside the
     # current tree, never read back from an earlier run.
@@ -418,6 +453,7 @@ def this_tree(repo):
     new = git(repo, "ls-files", "--others", "--exclude-standard").stdout
     if new.strip():
         h.update(new.encode() + subprocess.run(["git", "hash-object", "--stdin-paths"], cwd=repo, input=new, capture_output=True, text=True).stdout.encode())
+    h.update(siblings_key(repo).encode())
     return h.hexdigest()
 
 
@@ -464,7 +500,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
     noise = json.loads(Path(nf).read_text()) if nf else {}
     rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)
     now = {}
-    cache = runs_dir(repo) / f"done-{sha}.raw.json"
+    cache = base_cache(repo, sha)
     kept = json.loads(cache.read_text()) if cache.exists() else {}
     at = [c for c in cmds if c not in read and c not in fresh]
     # An agent eval's base runs every time anyway, so a timing in it is read here right after.
@@ -490,6 +526,8 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
     let = accepted(repo, sha)[1]
     print(f"fium done: {'this tree' if dirty else 'HEAD'} against {branch} at {sha[:7]}")
+    for name, rel_path in unmeasured_siblings(repo):
+        print(f"{name} is linked from {rel_path}: its changes aren't measured here; judge them in that repo.")
     # The contract comes first: what the change set out to do, each result met once its command passes here.
     items = json.loads(contract_file(repo, sha).read_text())["items"] if contract_file(repo, sha).exists() else []
     if items:
