@@ -1,6 +1,6 @@
 """replycheck: a turn-end hook that sends back a reply carrying a rule's id, a goal's number or a cap's level (W4), or one
 that landed a change while fium done's last word on it was that it isn't done (W3, K3)."""
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 
 from transcript import NOT_DONE, by_user, recent_entries, top, unheard, waiting
@@ -45,10 +45,23 @@ def uses_fium(cwd, entries):
                and re.search(r"\bfium\b", (b.get("input") or {}).get("command", "")) for _, _, blocks, _ in entries for b in blocks)
 
 
+def runs_dir(checkout):
+    # Where fium done keeps a checkout's runs, read without git: named after the main checkout, so a worktree's land with its repo's.
+    runs, dot = Path(os.environ.get("FIUM_HOME") or "~/.fium").expanduser() / "runs", checkout / ".git"
+    if dot.is_file():
+        d = Path(dot.read_text().split("gitdir:", 1)[-1].strip())
+        d = d if d.is_absolute() else checkout / d
+        common = d / (d / "commondir").read_text().strip() if (d / "commondir").is_file() else d
+        return runs / common.resolve().parent.name
+    return runs / checkout.name
+
+
 def saved_for(checkout):
-    # The verdict fium done saved for a checkout.
-    from done import saved_verdict
-    return saved_verdict(checkout)
+    # The verdict fium done saved for a checkout (done.saved_verdict, without loading fium done).
+    try:
+        return json.loads((runs_dir(checkout) / "verdicts.json").read_text()).get(str(checkout))
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def landed_unheard(lines, saved=None, cwd="."):
@@ -72,10 +85,10 @@ def quoted(v):
 
 def open_items(cwd):
     # The results this checkout's change agreed to reach (fium done --start --expect) and hasn't yet, while it's the same change.
-    from check import base_branch, git
     v = saved_for(top(cwd or "."))
     if not v or not v.get("unmet"):
         return []
+    from check import base_branch, git
     here = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
     return v["unmet"] if git(here, "merge-base", base_branch(here), "HEAD").stdout.strip() == v.get("base") else []
 

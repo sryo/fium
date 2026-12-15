@@ -293,3 +293,20 @@ class Cli(unittest.TestCase):
                     r = subprocess.run([sys.executable, str(root / "fium"), "replycheck"], input=json.dumps(
                         {"transcript_path": str(f), "cwd": checkout, "last_assistant_message": "Pushed."}), capture_output=True, text=True, env=env, cwd=checkout)
                     self.assertIn("e2e broke", json.loads(r.stdout or "{}").get("reason", ""), r.stderr)
+
+    def test_the_hook_loads_neither_learn_nor_fium_done_and_runs_git_only_for_an_open_contract(self):
+        import subprocess, sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, ".git").mkdir()
+            probe = ("import io, json, runpy, subprocess, sys\n"
+                     "ran, real = [], subprocess.run\n"
+                     "subprocess.run = lambda *a, **k: ran.append(a[0]) or real(*a, **k)\n"
+                     "sys.argv = ['fium', 'replycheck']\n"
+                     "sys.stdin = io.StringIO(json.dumps({'last_assistant_message': 'All set.', 'cwd': %r}))\n"
+                     "try:\n    runpy.run_path(%r, run_name='__main__')\nexcept SystemExit:\n    pass\n"
+                     "print(json.dumps({'modules': sorted(m for m in ('learn', 'done', 'check', 'compare', 'repos', 'tries') if m in sys.modules), "
+                     "'git': len(ran)}))") % (t, str(root / "fium"))
+            r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env={**os.environ, "FIUM_HOME": t})
+            self.assertEqual(json.loads(r.stdout.splitlines()[-1]), {"modules": [], "git": 0}, r.stderr)
