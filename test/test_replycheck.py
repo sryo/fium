@@ -186,6 +186,12 @@ class Landing(unittest.TestCase):
         only = [use("d", "fium done"), res("d", NOT_DONE), entry("user", text(note)), use("p", "git push"), res("p", "")]
         self.assertIn("got worse", landed_unheard(only), "a reminder alone isn't the user")
 
+    def test_a_tool_loaded_note_beside_a_result_is_not_the_user(self):
+        loaded = entry("user", {"type": "tool_result", "tool_use_id": "s", "content": [{"type": "tool_reference", "tool_name": "x"}]}, text("Tool loaded."))
+        lines = [use("d", "fium done"), res("d", NOT_DONE), entry("assistant", {"type": "tool_use", "id": "s", "name": "ToolSearch", "input": {}}),
+                 loaded, use("p", "git push"), res("p", "")]
+        self.assertIn("got worse", landed_unheard(lines))
+
     def test_words_inside_a_heredoc_or_quotes_are_not_commands(self):
         writes = [use("d", "python3 - <<'EOF'\nrun('fium done')\nEOF"), res("d", NOT_DONE),
                   use("p", "cat > t.py <<'EOF'\nuse('p', \"git push -q\")\nEOF\necho 'git merge x'"), res("p", "")]

@@ -78,8 +78,10 @@ def entry(line):
 
 
 def by_user(row, m, texts):
-    # The person spoke: not a tool result, a reminder or a hook's words.
-    return bool(m.get("role") == "user" and said_by_user(" ".join(texts)) and not row.get("isMeta"))
+    # The person spoke: not a tool result or the note beside one, a reminder or a hook's words.
+    c = m.get("content")
+    result = isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c)
+    return bool(m.get("role") == "user" and not result and said_by_user(" ".join(texts)) and not row.get("isMeta"))
 
 
 def backwards(path):
