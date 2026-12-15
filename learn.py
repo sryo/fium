@@ -15,7 +15,7 @@ Config: <repo>/bench/learn.json. State and signals: $FIUM_HOME (~/.fium)/learn/<
   live_gate  the command check --candidate judges the run with (default: fium compare), against
   baseline   the run it is judged against (default: bench/baseline.json)
 """
-import argparse, ast, collections, datetime, difflib, itertools, json, os, random, re, subprocess, sys
+import argparse, ast, collections, datetime, difflib, itertools, json, os, random, re, shutil, subprocess, sys
 
 from transcript import NOT_THE_USER, entry, parse_ts, past_reminders, unheard
 
@@ -267,8 +267,8 @@ def today_signals():
 
 def lore_signals(since):
     """Dead ends any agent, from any vendor, noted in the repo's lore log (github.com/sryo/lore), with lore's own ids."""
-    script = os.path.join(REPO, ".lore", "lore")
-    if not os.access(script, os.X_OK):
+    g = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=REPO, capture_output=True, text=True)
+    if g.returncode or not (script := shutil.which("lore")) or not os.path.exists(os.path.join(g.stdout.strip(), "lore", "log")):
         return []
     r = subprocess.run([script, "log", "--ids"], cwd=REPO, capture_output=True, text=True, errors="replace")
     rows = [p for p in (l.split("\t") for l in r.stdout.splitlines()) if r.returncode == 0 and len(p) == 6]

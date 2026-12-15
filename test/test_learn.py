@@ -93,9 +93,9 @@ class Learn(unittest.TestCase):
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r.stdout + r.stderr
 
-    def mine(self, *extra):
+    def mine(self, *extra, env=None):
         out = os.path.join(self.tmp, "signals.jsonl")
-        self.learn("mine", "--source", os.path.join(self.tmp, "projects"), "--source", self.journal, "--out", out, *extra)
+        self.learn("mine", "--source", os.path.join(self.tmp, "projects"), "--source", self.journal, "--out", out, *extra, env=env)
         return [json.loads(l) for l in Path(out).read_text().splitlines()]
 
     def lessons(self, rows):
@@ -183,20 +183,34 @@ class Learn(unittest.TestCase):
         self.assertEqual((errs["keyerror: <s>"]["session"], errs["keyerror: <s>"]["shape"]), ("rep-0", "cat"))
         self.assertEqual(errs["error: in appendchild: oops"]["source"], "journal")
 
-    def test_mine_reads_dead_ends_from_the_lore_log(self):
-        # lore (github.com/sryo/lore) keeps every agent's notes, any vendor; `.lore/lore log --ids` gives them with lore's own ids.
-        script = Path(self.repo, ".lore", "lore")
-        script.parent.mkdir(parents=True)
-        rows = ["1111111\t2026-10-30T11:00:00Z\tclaude\tabc1234\tdid\tstarted the parser",
-                "2222222\t2026-10-30T12:00:00Z\tcodex\tabc1234\tdead\t`sort -V` is GNU only: exit 2 on macOS",
-                "3333333\t2026-10-30T12:05:00Z\tgemini\tabc1234\tdead\tnpm ci hangs behind the proxy",
-                "4444444\t2026-10-30T12:10:00Z\tclaude\tabc1234\tlearn\tsort with `sort -t. -n` instead, see 2222222"]
-        script.write_text("#!/bin/sh\n[ \"$1 $2\" = 'log --ids' ] || exit 1\ncat <<'EOF'\n" + "\n".join(rows) + "\nEOF\n")
+    def fake_lore(self, rows):
+        """A `lore` on PATH that prints rows for `lore log --ids` and records each call."""
+        bin_ = Path(self.tmp, "bin"); bin_.mkdir(exist_ok=True)
+        script = bin_ / "lore"
+        script.write_text("#!/bin/sh\necho called >>\"$0.calls\"\n[ \"$1 $2\" = 'log --ids' ] || exit 1\ncat <<'EOF'\n" + "\n".join(rows) + "\nEOF\n")
         script.chmod(0o755)
-        errs = [s for s in self.mine("--all") if s.get("source") == "lore"]
+        return {"PATH": f"{bin_}:{os.environ['PATH']}"}, Path(f"{script}.calls")
+
+    def test_mine_reads_dead_ends_from_the_lore_log(self):
+        # lore (github.com/sryo/lore), installed globally, keeps every agent's notes inside .git; `lore log --ids` gives them with lore's own ids.
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        Path(self.repo, ".git", "lore").mkdir(); Path(self.repo, ".git", "lore", "log").write_text("")
+        env, _ = self.fake_lore([
+            "1111111\t2026-10-30T11:00:00Z\tclaude\tabc1234\tdid\tstarted the parser",
+            "2222222\t2026-10-30T12:00:00Z\tcodex\tabc1234\tdead\t`sort -V` is GNU only: exit 2 on macOS",
+            "3333333\t2026-10-30T12:05:00Z\tgemini\tabc1234\tdead\tnpm ci hangs behind the proxy",
+            "4444444\t2026-10-30T12:10:00Z\tclaude\tabc1234\tlearn\tsort with `sort -t. -n` instead, see 2222222"])
+        errs = [s for s in self.mine("--all", env=env) if s.get("source") == "lore"]
         self.assertEqual([(s["session"], s["hinted"]) for s in errs], [("codex", True), ("gemini", False)])
         self.assertEqual(errs[0]["kind"], "error")
         self.assertIn("gnu only", errs[0]["sig"])
+
+    def test_mine_leaves_a_repo_without_a_lore_log_alone(self):
+        # Calling lore would start a log in a repo nobody used it in.
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+        env, calls = self.fake_lore([])
+        self.mine("--all", env=env)
+        self.assertFalse(calls.exists())
 
     def test_mine_since_drops_older_sessions(self):
         self.assertFalse([s for s in self.mine("--since", "2026-10-01") if s["project"] == "perch"])
