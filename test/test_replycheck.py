@@ -275,6 +275,16 @@ class Landing(unittest.TestCase):
         pushed = self.contract_turn(use("p", "git push"), res("p", ""))
         self.assertIn("empty input parses", verdict({**pushed, "last_assistant_message": "All set."}, IDS, left)["reason"])
 
+    def test_a_turn_that_commits_or_edits_through_the_shell_worked_on_the_change(self):
+        left = lambda: ["empty input parses"]
+        for cmd in ("git add -A && git commit -qm fix", "sed -i '' 's/a/b/' p.py", "cat > p.py <<'EOF'\nx = 1\nEOF",
+                    "python3 - <<'EOF'\nPath('p.py').write_text(s)\nEOF"):
+            hook = self.contract_turn(use("c", cmd), res("c", ""))
+            self.assertIsNotNone(verdict({**hook, "last_assistant_message": "All set."}, IDS, left), cmd)
+        for cmd in ("git status && git log -3", "cat p.py > /dev/null", "grep -n parse p.py | head"):
+            hook = self.contract_turn(use("c", cmd), res("c", ""))
+            self.assertIsNone(verdict({**hook, "last_assistant_message": "It parses lines."}, IDS, left), cmd)
+
     def test_only_a_question_sentence_ends_a_turn_with_the_contract_unmet(self):
         left = lambda: ["empty input parses"]
         edited = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Write", "input": {"file_path": "p.py"}}), res("e", "ok"))

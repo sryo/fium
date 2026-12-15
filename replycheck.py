@@ -3,7 +3,7 @@ that landed a change while fium done's last word on it was that it isn't done (W
 import json, os, re, sys
 from pathlib import Path
 
-from transcript import MERGES, NOT_DONE, by_user, landing, recent_entries, top, unheard, waiting
+from transcript import MERGES, NOT_DONE, by_user, landing, recent_entries, shell, top, unheard, waiting
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
@@ -47,9 +47,17 @@ def uses_fium(cwd, entries):
 
 
 def worked(entries):
-    # The turn edited files or landed something; answering a question does neither.
+    # The turn edited files, through a tool or the shell, or landed something; answering a question does neither.
     return any(isinstance(b, dict) and b.get("type") == "tool_use" and (b.get("name") in EDITS or MERGES.search(b.get("name", ""))
-               or b.get("name") == "Bash" and landing((b.get("input") or {}).get("command", ""))) for _, _, blocks, _ in entries for b in blocks)
+               or b.get("name") == "Bash" and writes((b.get("input") or {}).get("command", ""))) for _, _, blocks, _ in entries for b in blocks)
+
+
+def writes(cmd):
+    # A shell command that changes the project's files: git adding or committing, sed -i, a redirect into a relative path, Python
+    # writing one, or a landing. A log sent to /tmp or a scratch folder by its absolute path is not an edit.
+    c = shell(cmd)
+    return bool(landing(cmd) or re.search(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(?:add|commit|apply|am|cherry-pick|revert|mv|rm)\b|\bsed\s+(?:-\S+\s+)*-i\b|"
+                                          r"[^>&\d]>>?\s*[\w.~-]", c) or re.search(r"\.write_text\(|\bopen\([^)]*['\"][wax]b?['\"]", cmd))
 
 
 def asks(text):
