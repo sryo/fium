@@ -69,6 +69,10 @@ class Done(unittest.TestCase):
         return self.bare(*args) if "--start" in args else self.bare("--by-hand", "screens", "looked", *args)
 
     def bare(self, *args):
+        # Every row, so a test reads what each one did; compact() is what an agent sees by default.
+        return self.compact("--full", *args)
+
+    def compact(self, *args):
         r = subprocess.run([sys.executable, str(FIUM), "done", *args], capture_output=True, text=True, cwd=self.d)
         return r.returncode, r.stdout + r.stderr
 
@@ -753,6 +757,19 @@ json.dump(run, open("run.json", "w"))
         code, out = self.bare("--json", *args)
         return code, json.loads(out)
 
+    def test_by_default_only_what_moved_shows_under_its_goal(self):
+        self.bare("--start")
+        self.write(**{"m.py": "print(7)"})
+        code, out = self.compact("--costly", "--by-hand", "screens", "looked")
+        self.assertEqual(code, 3, out)
+        self.assertIn("\nFast\n  answer time\n", out)
+        self.assertIn("answer time: 5 -> 7", out)
+        self.assertNotIn("same  ", out, "a number that didn't move isn't shown")
+        self.assertNotIn("Small logs", out, "nor a goal none of whose rows moved")
+        self.assertIn("fium done --full", out, "it says how to see every row")
+        self.assertIn("answer time got worse past its margin", out, "the verdict stays")
+        self.assertIn("same  log lines: 100", self.compact("--costly", "--full")[1])
+
     def test_last_reprints_the_saved_verdict_without_measuring(self):
         self.write(**{".gitignore": "d.txt\nn.txt\n", "t.py": "open('n.txt', 'a').write('x')", "m.py": "print(7)"})
         code, out = self.bare("--costly")
@@ -804,7 +821,7 @@ json.dump(run, open("run.json", "w"))
         timeless = lambda out: re.sub(r"[\d.]+s\b", "Ns", out)
         prose = timeless(self.bare("--costly")[1])
         said = saved_verdict(self.d)["said"]
-        r = subprocess.run([sys.executable, str(FIUM), "done", "--costly", "--json"], capture_output=True, text=True, cwd=self.d)
+        r = subprocess.run([sys.executable, str(FIUM), "done", "--costly", "--full", "--json"], capture_output=True, text=True, cwd=self.d)
         self.assertEqual((r.returncode, r.stderr), (3, ""))
         self.assertEqual(len(r.stdout.strip().splitlines()), 1, "one object, none of the prose")
         self.assertEqual(saved_verdict(self.d)["said"], said, "what the turn-end check reads is the same")
@@ -819,7 +836,7 @@ ROW = "| 2 | picks delivered | `app.py` | {run} |\n| 5 | tokens per task |"
 
 class Adds(unittest.TestCase):
     # K4: a change that adds code needs a better number, or a new row that runs what it adds the way the user does.
-    setUp, tearDown, git, write, done, bare = Done.setUp, Done.tearDown, Done.git, Done.write, Done.done, Done.bare
+    setUp, tearDown, git, write, done, bare, compact = Done.setUp, Done.tearDown, Done.git, Done.write, Done.done, Done.bare, Done.compact
 
     def feature(self, goals=None, **files):
         self.done("--start", "--expect", "app runs", "python3 app.py")

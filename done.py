@@ -348,7 +348,7 @@ def done_main(a):
     def tee(*x, **kw):
         said.append(" ".join(map(str, x)))
         a.json or print(*x, **kw)
-    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, need_contract=True)
+    res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, need_contract=True, full=a.full)
     code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
         3 if res["uncontracted"] or res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha,
@@ -420,7 +420,7 @@ def this_tree(repo):
     return h.hexdigest()
 
 
-def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_contract=False):
+def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_contract=False, full=False):
     # Every How we know row at sha and now, printed under its goal; returns what blocks, what grew and each verdict.
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = how_we_know(goals)
@@ -501,7 +501,6 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
         unmet += [i["what"]] if x["code"] else []
     # Each row shows under its goal's name from the Goals list, so nobody has to look a number up.
     titles = dict(re.findall(r"^(\d+)\.\s+\*\*(.+?)\.?\*\*", metrics_table(goals)[0], re.M))
-    shown = None
     # A number a row moved to a command of its own (L5), or a bare number its command now names in a run file, is the
     # same number, judged where it is now, not missing.
     for c in cmds:
@@ -526,14 +525,27 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
             owner[(c, name)] = ([i for i in users if claims(name, rows[i]["where"])] or
                                 [i for i in users if claims(name, rows[i]["text"])] or users)[0]
     blocked, hard, grew, pending, unmeasured, other_model, failed, verdicts, news, table = [], [], [], [], [], [], [], {}, [], []
-    for r in rows:
-        if r["goal"] != shown:
-            print(titles.get(r["goal"], f"Goal {r['goal']}"))
-            shown = r["goal"]
-        print(f"  {r['metric']}")
+    # By default a row shows only when something in it moved or needs doing, and then without its unchanged numbers;
+    # --full shows them all. Each line is loud (shows the row), context (shown with it) or quiet (--full only).
+    buf, shown, hid = [], [None], []
+    say = lambda text, kind="ctx": buf.append((text, kind))
+
+    def flush(r):
+        if buf and (full or any(k == "loud" for _, k in buf)):
+            if r["goal"] != shown[0]:
+                print(titles.get(r["goal"], f"Goal {r['goal']}"))
+                shown[0] = r["goal"]
+            print(f"  {r['metric']}")
+            for text, kind in buf:
+                if full or kind != "quiet":
+                    print(text)
+        hid.extend(k for _, k in buf if k == "quiet" or not full and not any(k == "loud" for _, k in buf))
+        buf.clear()
+    for at_row, r in enumerate(rows):
+        at_row and flush(rows[at_row - 1])
         c = r["cmd"]
         if r["idle"] and c not in cmds:
-            print(f"       {r['by_hand']}: nothing changed in {', '.join(r['when'])}")
+            say(f"       {r['by_hand']}: nothing changed in {', '.join(r['when'])}", "quiet")
             table.append({"goal": titles.get(r["goal"], f"Goal {r['goal']}"), "row": r["metric"], "cmd": c, "from": "not touched"})
             continue
         # Where the row's number came from; a base read back from an earlier done is kept, not measured again.
@@ -542,10 +554,11 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
                       "kept base" if kept.get(c) == have.get(c) else "measured now"})
         if r["kind"] == "skipped":
             table[-1]["from"] = "not run"
+            say(f"       live `{short(c)}`: not run (--skip-live)", "loud")
             unmeasured.append(f"{r['metric']} (live skipped)")
             continue
         if r["kind"] == "blocked":
-            print(f"       {r['by_hand']}")
+            say(f"       {r['by_hand']}", "loud")
             still_open.append(r["metric"])
             continue
         if not c:
@@ -554,26 +567,26 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
             how = r["by_hand"] or "no Run cell"
             covers = paths(r["where"])
             if not now_change:
-                print(f"       {how}: nothing changed since {branch}")
+                say(f"       {how}: nothing changed since {branch}", "quiet")
             elif covers and not touched(repo, sha, covers):
-                print(f"       {how}: nothing changed in {', '.join(covers)}")
+                say(f"       {how}: nothing changed in {', '.join(covers)}", "quiet")
             elif s:
                 fresh_look = s["change"] == now_change
-                print(f"       {how}{'' if fresh_look else ', before the tree changed'}: " + s["saw"].replace("\n", "\n         "))
+                say(f"       {how}{'' if fresh_look else ', before the tree changed'}: " + s["saw"].replace("\n", "\n         "), "ctx" if fresh_look else "loud")
                 unseen += [] if fresh_look else [r["metric"]]
             else:
-                print(f"       {how}: nothing recorded")
+                say(f"       {how}: nothing recorded", "loud")
                 unseen.append(r["metric"])
             continue
         if r["kind"] == "live":
             got = here[c]["metrics"]
-            print(f"       live `{short(c)}`: " + (reading(here[c], r) + " now" if got else ("" if here[c]["ok"] else here[c]["fails"] + ", ")
-                                                     + (here[c].get("last") or "no output")))
+            say(f"       live `{short(c)}`: " + (reading(here[c], r) + " now" if got else ("" if here[c]["ok"] else here[c]["fails"] + ", ")
+                                                     + (here[c].get("last") or "no output")), "loud")
             # Live state is the row's only reading, so a row that read no number measured nothing.
             unmeasured.append(f"{r['metric']} (live: {'no before' if got else 'printed no number' if here[c]['ok'] else 'fails'})")
             continue
         if c not in here:
-            print(f"       costly `{short(c)}`: not run; state its cost, then fium done --costly")
+            say(f"       costly `{short(c)}`: not run; state its cost, then fium done --costly", "loud")
             pending.append(r["metric"])
             continue
         b, h = base[c], here[c]
@@ -581,14 +594,14 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
         first = i == min(j for j, x in enumerate(rows) if x["cmd"] == c and x["kind"] != "live")
         state = ("ok" if b["ok"] else "ok now, failed at the base") if h["ok"] else h["fails"] + ("" if b["ok"] else " (failed at the base too)")
         if first and c in new_row:
-            print(f"       `{short(c)}`: new row, {'ok' if h['ok'] else h['fails']}, {h['s']:g}s")
+            say(f"       `{short(c)}`: new row, {'ok' if h['ok'] else h['fails']}, {h['s']:g}s", "loud")
             if h["ok"] and not h["metrics"]:
                 unmeasured += [f"{x['metric']} (new row printed no number)" for x in rows if x["cmd"] == c]
         elif first:
-            print(f"       `{short(c)}`: {state}, {b['s']:g}s -> {h['s']:g}s")
+            say(f"       `{short(c)}`: {state}, {b['s']:g}s -> {h['s']:g}s", "ctx" if b["ok"] and h["ok"] else "loud")
             env = env_row(b, h)
             if env:
-                print(f"     {env['verdict']:>9}  model: {change(env['base'], env['run'])}")
+                say(f"     {env['verdict']:>9}  model: {change(env['base'], env['run'])}", "loud")
             if env and env["verdict"] == "not comparable":
                 other_model.append(short(c))
             if not b["ok"]:
@@ -596,22 +609,22 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
                 why = "fails before and after" if not h["ok"] else "failed at the base"
                 unmeasured += [f"{x['metric']} ({why})" for x in rows if x["cmd"] == c and x["kind"] != "live"]
         else:
-            print(f"       `{short(c)}`: {state}, as above")
+            say(f"       `{short(c)}`: {state}, as above", "ctx" if h["ok"] else "loud")
         if first and b["ok"] and not h["ok"]:
             # A new row's base is ok by definition, so one that fails now broke too.
             blocked.append(c)
             failed.append(short(c))
         if first:
             for v in new_limits(b, h):
-                print(f"     {v['verdict']:>9}  {v['metric']}: {v['run']} (limit {v['limit']})")
+                say(f"     {v['verdict']:>9}  {v['metric']}: {v['run']} (limit {v['limit']})", "loud")
                 blocked.append(v["metric"])
             for n in h.get("no_number", []):
-                print(f"     {'no number':>9}  {n}")
+                say(f"     {'no number':>9}  {n}", "loud")
                 unmeasured.append(f"{n} (`{short(c)}` wrote no number)")
         mine = [n for n in {**b["metrics"], **h["metrics"]} if owner[(c, n)] == i]
         for name in mine:
             if name not in b["metrics"]:
-                print(f"     {'new':>9}  {name}: {statistics.median(h['metrics'][name]['samples']):g}")
+                say(f"     {'new':>9}  {name}: {statistics.median(h['metrics'][name]['samples']):g}", "loud")
                 news.append(name)
         same = 0
         for name, m in b["metrics"].items():
@@ -630,17 +643,20 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
                 v["run"] / v["base"] > 1 + rel(name) if lower else v["run"] / v["base"] < 1 - rel(name))
             # A number the user let grow (fium done --accept) passes up to where they said; a hard cap or a limit never does.
             if past and v["cap"] != "hard" and name in let and (v["run"] <= let[name] if lower else v["run"] >= let[name]):
-                print(f"     {'accepted':>9}  {name}: {v['base']:g} -> {v['run']:g} (the user let it reach {let[name]:g})")
+                say(f"     {'accepted':>9}  {name}: {v['base']:g} -> {v['run']:g} (the user let it reach {let[name]:g})", "loud")
                 continue
-            shown = "dropped" if v["verdict"] == "grew" and not lower else v["verdict"]
-            print(f"     {shown + ('?' if v.get('low_n') else ''):>9}  {name}: {change(v.get('base'), v.get('run'))}")
+            word = "dropped" if v["verdict"] == "grew" and not lower else v["verdict"]
+            say(f"     {word + ('?' if v.get('low_n') else ''):>9}  {name}: {change(v.get('base'), v.get('run'))}", "quiet" if word == "same" else "loud")
             if v["verdict"] in ("limit", "missing", "no number"):
                 blocked.append(name)
             elif past:
                 # Inconclusive counts only when its median moved past the noise band the wrong way.
                 (hard if v["cap"] == "hard" else grew).append(name)
         if same:
-            print(f"     {same} same")
+            say(f"     {same} same", "quiet")
+    rows and flush(rows[-1])
+    if hid and not full:
+        print("Unchanged rows and numbers aren't shown: fium done --full shows them.")
     # Caps (GOALS.md): a hard number that got worse isn't done until it's the same or better, or the user agrees it
     # can't get there without lowering quality; an ask one past its margin merges only if the user lets it.
     blocked, hard, grew = (list(dict.fromkeys(x)) for x in (blocked, hard, grew))

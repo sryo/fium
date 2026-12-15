@@ -51,6 +51,7 @@ def main():
     dn.add_argument("--json", action="store_true", help="the verdict as one JSON object in place of the prose: what holds the change, each traced to its row")
     dn.add_argument("--by-hand", nargs=2, action="append", metavar=("ROW", "SAW"),
                     help="what you looked at for a row checked by hand: words from its metric, then each case and what it shows now")
+    dn.add_argument("--full", action="store_true", help="show every row and number, the unchanged ones too")
     dn.add_argument("--last", action="store_true", help="print the last verdict for this checkout again, without measuring")
     dn.add_argument("--accept", nargs=2, action="append", metavar=("METRIC", "VALUE"),
                     help="on the user's word: METRIC may reach VALUE for this change; it holds again past that. Never a limit or a hard cap")
