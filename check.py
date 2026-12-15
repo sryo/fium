@@ -63,6 +63,12 @@ def check_goals(root):
     out = []
     before, table = metrics_table(text)
     goals = set(re.findall(r"^(\d+)\. ", before, re.M))
+    if not goals:
+        out.append(finding("G2", "error", "GOALS.md", "no_goals: GOALS.md numbers no goals, so nothing is promised",
+                           "list them in priority order under its goals heading: 1. **Goal.** One or two sentences."))
+    if not table[2:]:
+        out.append(finding("G2", "error", "GOALS.md", "no_rows: the How we know table has no rows, so nothing is measured",
+                           "add one per goal after the goals: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
     if table:
         covered = {c.split("|")[1].strip() for c in table}
         for g in sorted(goals - covered):
@@ -81,9 +87,6 @@ def check_goals(root):
                 out.append(finding("G2", "warn", "GOALS.md", f"row without a Run cell: {r.strip()}",
                                    "`the command`, live: `a command on live state`, or by hand"))
         out += check_promises(root, table, run)
-    elif goals:
-        out.append(finding("G2", "error", "GOALS.md", "no metrics table after the goals",
-                           "add one: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
     return out
 
 

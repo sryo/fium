@@ -165,6 +165,19 @@ Cosas.
         self.assertEqual(code, 1)
         self.assertIn("G2", rules(f, "error"))
 
+    def test_goals_with_no_numbered_goals_or_no_rows_fail(self):
+        # A GOALS.md that promises nothing, or measures nothing, let a project pass with everything unbuilt.
+        for goals, code in ((GOALS.replace("1. **Fast.**", "Fast."), "no_goals:"),
+                            (GOALS.replace("| 1 | p50 per call | `bench/baseline.json` | `make bench` |\n", ""), "no_rows:"),
+                            ("# demo: goals\n\nThings.\n", "no_goals:")):
+            make(self.root, **{"GOALS.md": goals})
+            code_, f = check(self.root)
+            self.assertEqual(code_, 1, goals)
+            hit = [x for x in f if x["rule"] == "G2" and x["level"] == "error" and x["msg"].startswith(code)]
+            self.assertTrue(hit, (code, f))
+            self.assertTrue(hit[0]["fix"], hit)
+            (self.root / "CLAUDE.md").unlink()
+
     def test_metric_row_needs_where(self):
         make(self.root, **{"GOALS.md": GOALS.replace("| `bench/baseline.json` |", "|  |")})
         _, f = check(self.root)
