@@ -587,6 +587,11 @@ class Docs(unittest.TestCase):
         w5 = re.search(r"^- \*\*W5\*\* .*$", rules, re.M)[0]
         self.assertIn("The project is yours while you work in it", w5)
         self.assertIn("landing it is yours too", w5, "the user's done (K3) is the go-ahead for the commit, merge and push")
+        self.assertIn("`fium done` exits 0", w5, "a clean verdict needs no second yes")
+        self.assertIn("a loop or across run never pushes", w5)
+        self.assertNotIn("Push only", (ROOT / "SKILL.md").read_text(), "who lands a change is said once, in W5")
+        for doc in ("loop.md", "across.md"):
+            self.assertRegex((ROOT / doc).read_text(), r"never push[^\n]*\(W5\)", doc)
         self.assertIn("every branch", w5)
         self.assertIn("merge it or discard it", w5, "a stale branch is settled, not reported")
         self.assertIn("without asking", w5)

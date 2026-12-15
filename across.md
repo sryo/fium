@@ -24,7 +24,7 @@ One change, or one goal, that spans several repos under `~/Documents`. You manag
 
 ## 5. Land
 - Run `fium status --campaign <name>`. It reruns every branch's test command at the branch tip, so you don't have to trust a session's own report.
-- Merge only after the user says yes (push only on their word too). Run the tests on the merged base, and undo that merge if they fail.
+- Merge only after the user says yes; an across run never pushes (W5). Run the tests on the merged base, and undo that merge if they fail.
 
 ## 6. Audit after merging
 - Run `fium check --all`. For each name the change removed, run `fium grep <name>`.
