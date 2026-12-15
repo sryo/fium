@@ -626,6 +626,17 @@ class Docs(unittest.TestCase):
         self.assertTrue(k2.startswith("- **K2** `fium compare`"), k2)
         self.assertIn("fium done", k2)
 
+    def test_done_is_defined_once_in_k3(self):
+        # The Cost intro, K3, W3 and the skill each said what done is, a little differently.
+        rules = (ROOT / "RULES.md").read_text()
+        rule = lambda rid: re.search(rf"^- \*\*{rid}( ✓)?\*\* .*$", rules, re.M)[0]
+        self.assertIn("`fium done` exiting 0", rule("K3"))
+        self.assertNotRegex(rules.split("## Cost (K)")[1].split("- **K1**")[0], r"(?i)\bdone\b", "the Cost intro defines nothing")
+        self.assertNotRegex(rule("W3"), r"\bDone is\b")
+        self.assertIn("(K3)", rule("W3"))
+        judge = (ROOT / "SKILL.md").read_text().split("## Judge a change")[1].split("\n## ")[0]
+        self.assertNotIn("keeps it open too", judge, "what holds a change is listed in K3")
+
     def test_check_reports_exactly_the_ticked_rules(self):
         # A finding cites a rule that still exists, and a rule marked as checked has a check behind it.
         rules_md = (ROOT / "RULES.md").read_text()
