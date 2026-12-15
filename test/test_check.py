@@ -519,7 +519,7 @@ Cosas.
 
     def test_new_project_leaves_the_caps_to_the_owner(self):
         r = subprocess.run([sys.executable, str(FIUM), "new", "zebra"], capture_output=True, text=True, cwd=self.tmp.name)
-        self.assertRegex(r.stdout, r"Caps:.*ask", "the template's Caps line is a default only the user may change (K6)")
+        self.assertRegex(r.stdout, r"Caps:.*ask", "the template's Caps line is a default only the user may change (K5)")
 
     def test_new_project_tells_the_agent_the_codebase_is_its_own_to_shape(self):
         subprocess.run([sys.executable, str(FIUM), "new", "zebra"], capture_output=True, text=True, cwd=self.tmp.name)
@@ -537,6 +537,10 @@ class Docs(unittest.TestCase):
         for doc in ("SKILL.md", "across.md", "loop.md", "discover.md", "AGENTS.md", "README.md", "templates/GOALS.md", "templates/AGENTS.md"):
             cited = set(re.findall(r"\b([A-Z]\d+)\b", (ROOT / doc).read_text()))
             self.assertEqual(cited - ids, set(), doc)
+        # Tests hold made-up ids as data (R1 a plan's result, K50 a chip); a citation is in parentheses or opens a comment.
+        for test in (ROOT / "test").glob("*.py"):
+            cited = set(re.findall(r"\(([A-Z]\d+)\)|#\s*([A-Z]\d+)\b", test.read_text()))
+            self.assertEqual({c for pair in cited for c in pair if c} - ids, set(), test.name)
 
     def test_a_project_asked_for_is_done_only_when_every_readme_promise_is_built(self):
         # A promise the plan left out went unbuilt while fium done passed; done covers the README, not only the plan.
@@ -617,7 +621,7 @@ class Docs(unittest.TestCase):
     def test_readme_names_learning_and_the_skill_names_what_the_user_sets(self):
         use = re.search(r"^## Use\n(.*)", (ROOT / "README.md").read_text(), re.M | re.S).group(1)
         self.assertIn("learn", use, "learning from past sessions is a flow you'd ask for")
-        self.assertIn("Caps:", (ROOT / "SKILL.md").read_text(), "only the user writes how firm each number is (K6), so the agent must ask")
+        self.assertIn("Caps:", (ROOT / "SKILL.md").read_text(), "only the user writes how firm each number is (K5), so the agent must ask")
 
     def test_skill_names_every_bench_file_and_learn_subcommand(self):
         skill = (ROOT / "SKILL.md").read_text()
