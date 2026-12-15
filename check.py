@@ -188,11 +188,14 @@ def check_promises(root, table, rows, run):
         tests = [l for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if is_test(n) for l in t.splitlines()]
 
     def invoked(e):
-        # A test runs a subcommand when it spells the command out ("demo stop"), or passes the word as an argument on a
-        # line that names the CLI ([DEMO, "stop"]). The word alone, as in assertIn("stop", out), runs nothing.
+        # A test runs a subcommand when it spells the command out ("demo stop"), passes the word as an argument after the
+        # CLI's name ([DEMO, "stop"]), or opens a helper's call with it (run("stop")). The word alone, as in
+        # assertIn("stop", out) or opts.get("stop"), runs nothing.
         cli, _, word = e.partition(" ")
-        arg = re.compile(rf"""[\[(,]\s*["']{re.escape(word)}["']\s*[,\])]""")
-        return word and any(re.search(rf"\b{re.escape(e)}\b", l) or cli.lower() in l.lower() and arg.search(l) for l in tests)
+        q = rf"""["']{re.escape(word)}["']\s*[,\])]"""
+        arg = re.compile(rf"(?<![a-z0-9]){re.escape(cli)}(?![a-z0-9]).*[\[(,]\s*{q}", re.I)
+        helper = re.compile(rf"(?<![\w.])(?!assert|expect)[a-z_]\w*\(\s*{q}", re.I)
+        return word and any(re.search(rf"\b{re.escape(e)}\b", l) or arg.search(l) or helper.search(l) for l in tests)
     missing = sorted(e for e in entries if e.lower() not in text and not invoked(e))
     if not missing:
         return []

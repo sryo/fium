@@ -459,7 +459,9 @@ Cosas.
         (self.root / "GOALS.md").write_text(goals.replace("| 1 | `demo serve`", "| 1 | tests passing | `test/` | `python3 -m unittest discover -s test` |\n"
                                                                     "| 1 | `demo tidy` | manual | blocked: not built yet |\n| 1 | `demo serve`"))
         self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], "a test a row runs counts")
-        for test, invoked in (('self.assertIn("stop", out)\nx = {"stop": 1}\n', False), ('sh("demo stop --now")\n', True),
+        for test, invoked in (('self.assertIn("stop", out)\nx = {"stop": 1}\n', False), ('self.assertIn("stop", demo_out)\n', False),
+                              ('call(demolish, "stop")\n', False), ('x = opts.get("stop")\n', False), ('sh("demo stop --now")\n', True),
+                              ('out = run("stop", "--now")\n', True),
                               ('subprocess.run([sys.executable, str(DEMO), "stop"])\n', True)):
             (self.root / "test/test_demo.py").write_text(test)
             hits = [x for x in check(self.root)[1] if x["rule"] == "G2"]
