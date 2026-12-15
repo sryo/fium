@@ -654,6 +654,17 @@ json.dump(run, open("run.json", "w"))
         self.assertNotEqual(code, 0, out)
         self.assertIn("answer time runs `echo 5`, was `python3 m.py`", out)
 
+    def test_a_change_that_narrows_when_a_row_runs_is_the_users_to_ok(self):
+        self.bare("--start")
+        self.write(**{"GOALS.md": GOALS.replace("| `python3 l.py \\| cat` |", "| when lib/*: `python3 l.py \\| cat` |")})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("edits what judges it: log lines runs only when lib/* changes", out)
+        self.write(**{"GOALS.md": GOALS.replace("| screens checked | by eye |", "| screens checked | `ui/*` |")})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("edits what judges it: screens checked waits only on ui/*", out)
+
     def test_a_change_to_a_bench_file_is_the_users_to_ok(self):
         (self.d / "bench").mkdir(); (self.d / "fixtures").mkdir()
         self.write(**{"bench/m.py": "print(5)", "GOALS.md": GOALS.replace("`python3 m.py`", "`python3 bench/m.py`"),

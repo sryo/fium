@@ -660,6 +660,12 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
     was_row = lambda r: next((x for x in then if x["metric"] == r["metric"]), {})
     edits += [f"{r['metric']} is {r['by_hand']}" for r in rows
               if r["kind"] == "blocked" and not was_row(r).get("cmd") and was_row(r).get("by_hand") != r["by_hand"]]
+    # So is running a row less often: a when-glob list it gained or changed, or a by-hand row waiting on fewer paths.
+    edits += [f"{r['metric']} runs only when {', '.join(r['when'])} changes" for r in rows
+              if r["when"] and was_row(r) and was_row(r)["when"] != r["when"]]
+    edits += [f"{r['metric']} waits only on {', '.join(paths(r['where']))}" for r in rows
+              if not r["cmd"] and r["kind"] != "blocked" and was_row(r) and not was_row(r)["cmd"] and paths(r["where"])
+              and not set(paths(was_row(r)["where"]) or ["*"]) <= set(paths(r["where"]))]
     if wrote != caps:
         edits.append(f"the Caps line, held to the base's {caps_line(caps) if caps else 'none (all ask)'}")
     judges = globs(repo, "judge", [g for g in JUDGE if not g.startswith("test")])
