@@ -822,6 +822,12 @@ json.dump(run, open("run.json", "w"))
         self.assertEqual(code, 3, out)
         self.assertIn("stale_verdict:", out, "a tree that changed since is said to")
 
+    def test_last_reprints_a_verdict_that_can_merge_whole(self):
+        self.bare("--start")
+        code, out = self.bare("--costly")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.bare("--last"), (code, out))
+
     def test_json_prints_one_object_and_keeps_the_exit_code(self):
         self.bare("--start")
         code, v = self.json("--costly")

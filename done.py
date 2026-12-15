@@ -350,6 +350,9 @@ def short(cmd):
     return cmd if len(cmd) <= 60 else cmd[:57] + "..."
 
 
+MERGES = "Nothing got worse past its cap and nothing broke: it can merge."
+
+
 def started_file(repo):
     return runs_dir(repo) / "started.json"
 
@@ -409,7 +412,7 @@ def done_main(a):
     if code:
         sys.exit(code)
     pin_base(repo, None)
-    a.json or print("Nothing got worse past its cap and nothing broke: it can merge.")
+    a.json or print(MERGES)
 
 
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
@@ -455,7 +458,7 @@ def reprint(repo):
     if not v or not v.get("lines") or v.get("code") is None:
         print("no_verdict: fium done hasn't judged this checkout yet; run fium done")
         return 1
-    print("\n".join(v["lines"]))
+    print("\n".join(v["lines"] + ([MERGES] if v["code"] == 0 else [])))
     if v.get("tree") != tree_key(repo):
         print(f"stale_verdict: the tree changed since this verdict ({v['at']}); run fium done to judge it as it is now")
         return v["code"] or 3
