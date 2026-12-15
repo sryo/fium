@@ -615,6 +615,12 @@ class Docs(unittest.TestCase):
         for rid in ("G2", "L5"):
             self.assertIn("F4", re.search(rf"^- \*\*{rid} ✓\*\* .*$", rules, re.M)[0], rid)
 
+    def test_commit_before_measuring_is_only_compares_rule(self):
+        # fium done measures a dirty tree, so a rule saying always commit first contradicted it.
+        k2 = re.search(r"^- \*\*K2\*\* .*$", (ROOT / "RULES.md").read_text(), re.M)[0]
+        self.assertTrue(k2.startswith("- **K2** `fium compare`"), k2)
+        self.assertIn("fium done", k2)
+
     def test_check_reports_exactly_the_ticked_rules(self):
         # A finding cites a rule that still exists, and a rule marked as checked has a check behind it.
         rules_md = (ROOT / "RULES.md").read_text()
