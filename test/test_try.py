@@ -31,20 +31,15 @@ class Repo(unittest.TestCase):
 
 
 class Try(Repo):
-    def test_every_attempt_is_listed_with_what_was_tried_and_why_it_was_kept_or_dropped(self):
+    def test_a_keep_is_never_recorded_without_measuring(self):
         self.commit("shorter skill", **{"SKILL.md": "b\n"})
-        self.fium("shorter skill", "--record", "keep", "--reason", "read bytes 900 -> 700, nothing worse")
-        self.commit("cache the lookup", **{"tool.py": "x = 2\n"})
-        self.fium("cache the lookup", "--record", "discard", "--reason", "tokens 40k -> 52k")
-        code, out = self.fium()
-        self.assertEqual(code, 0, out)
-        for said in ("keep", "shorter skill", "read bytes 900 -> 700", "discard", "cache the lookup", "tokens 40k -> 52k", "1 of 2 kept"):
-            self.assertIn(said, out, "the log says what was tried and why it stayed or went")
-        rows = [json.loads(l) for l in (Path(self.tmp.name) / "home" / "runs" / "demo" / "tries.jsonl").read_text().splitlines()]
-        self.assertEqual([r["files"] for r in rows], [["SKILL.md"], ["tool.py"]], "each attempt remembers what it touched")
+        code, out = self.fium("shorter skill", "--record", "keep")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("keep_unmeasured:"), out)
+        self.assertIn('fium try "shorter skill"', out, "the measured try to run instead")
+        self.assertFalse((Path(self.tmp.name) / "home" / "runs" / "demo" / "tries.jsonl").exists(), "nothing logged")
 
     def test_five_misses_ask_for_a_look_at_what_blocks_and_five_more_after_it_stop(self):
-        self.fium("baseline", "--record", "keep")
         for i in range(4):
             self.fium(f"idea {i}", "--record", "discard", "--reason", "worse")
         self.assertNotIn("in a row", self.fium()[1])
@@ -62,7 +57,6 @@ class Try(Repo):
         self.assertIn("since the review: stop", self.fium()[1], "a second review with no keep between them doesn't buy more attempts")
 
     def test_ideas_dropped_before_that_touched_the_same_files_are_shown_before_trying_again(self):
-        self.fium("baseline", "--record", "keep")
         self.commit("trim the skill", **{"SKILL.md": "c\n"})
         self.fium("trim the skill", "--record", "discard", "--reason", "turns 2 -> 4: the agent asked for the cut rule")
         self.git("reset", "-q", "--hard", "HEAD~1")
@@ -77,7 +71,6 @@ class Try(Repo):
         self.assertIn("judge_changed:", self.fium("first")[1])
 
     def test_an_attempt_may_add_to_the_judge_but_never_change_it(self):
-        self.fium("baseline", "--record", "keep")
         (self.d / "tests/eval/scorers").mkdir(parents=True)
         (self.d / "tests/eval/scorers/new.py").write_text("more checked\n")
         self.git("add", "-A")
@@ -118,12 +111,21 @@ class Keep(Repo):
         self.commit("bench", **{"GOALS.md": GOALS, "r.py": BENCH, "tool.py": "a\nb\nc\n", "calls.txt": "10", "ms.txt": "[100, 100, 100]",
                                 "README.md": "why\nhow\nmore\n", ".gitignore": "run.json\n"})
         self.git("checkout", "-q", "-b", "loop")
-        self.fium("baseline", "--record", "keep")
 
     def attempt(self, idea, *more, **files):
         self.commit(idea, **files)
         code, out = self.fium(idea, *more)
         return code, out.strip().splitlines()[-1], out
+
+    def test_every_attempt_is_listed_with_what_was_tried_and_why_it_was_kept_or_dropped(self):
+        self.attempt("drop a line", **{"tool.py": "a\nb\n"})
+        self.commit("cache the lookup", **{"tool.py": "x = 2\n"})
+        self.fium("cache the lookup", "--record", "discard", "--reason", "tokens 40k -> 52k")
+        code, out = self.fium()
+        self.assertEqual(code, 0, out)
+        for said in ("keep", "drop a line", "loc: 3 -> 2", "discard", "cache the lookup", "tokens 40k -> 52k", "1 of 2 kept"):
+            self.assertIn(said, out, "the log says what was tried and why it stayed or went")
+        self.assertEqual([json.loads(r)["files"] for r in self.log()], [["tool.py"], ["tool.py"]], "each attempt remembers what it touched")
 
     def test_a_cut_that_leaves_every_other_number_the_same_is_kept(self):
         code, last, out = self.attempt("drop a line", **{"tool.py": "a\nb\n"})
@@ -141,7 +143,7 @@ class Keep(Repo):
 
     def test_single_failure_blocks_a_faster_candidate(self):
         self.commit("limit", **{"r.py": BENCH.replace('{"metrics": {', '{"limits":{"q":0},"metrics":{"q":m("quality",json.load(open("q"))),'), "q":"[0,0,0]"})
-        self.fium("limit", "--record", "keep")
+        self.git("branch", "-f", "main", "HEAD")
         code, last, out = self.attempt("speed", "--target", "calls", **{"q":"[0,1,0]", "calls.txt":"7"})
         self.assertEqual((code, last), (1, "discard"), out)
 
@@ -168,7 +170,7 @@ class Keep(Repo):
         self.assertEqual((code, last), (1, "crash"), out)
 
     def test_a_noisy_number_too_close_to_call_that_got_worse_is_retested(self):
-        self.commit("noisy", **{"ms.txt": "[100, 140, 80, 120, 90, 110]"}); self.fium("noisy base", "--record", "keep")
+        self.commit("noisy", **{"ms.txt": "[100, 140, 80, 120, 90, 110]"}); self.git("branch", "-f", "main", "HEAD")
         code, last, out = self.attempt("cut and maybe slower", **{"tool.py": "a\nb\n", "ms.txt": "[108, 160, 60, 135, 95, 118]"})
         self.assertEqual(last, "retest", out + "\nan inconclusive number that moved the wrong way needs more reps before a keep")
 
@@ -187,7 +189,8 @@ class Keep(Repo):
         self.assertEqual(len(self.log()), n)
 
     def log(self):
-        return (Path(self.tmp.name) / "home" / "runs" / "demo" / "tries.jsonl").read_text().splitlines()
+        f = Path(self.tmp.name) / "home" / "runs" / "demo" / "tries.jsonl"
+        return f.read_text().splitlines() if f.exists() else []
 
     def test_each_loop_is_judged_against_its_own_keeps_not_another_worktrees(self):
         self.attempt("drop a line", **{"tool.py": "a\nb\n"})
@@ -198,7 +201,7 @@ class Keep(Repo):
         both = [subprocess.Popen([sys.executable, str(FIUM), "try", f"{w} {i}", "--record", "discard"], cwd=c, env=self.env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for i in range(5) for w, c in (("a", self.d), ("b", other))]
         [p.wait() for p in both]
-        self.assertEqual(len([json.loads(l) for l in self.log()]), 12, "every line from both loops is whole")
+        self.assertEqual(len([json.loads(l) for l in self.log()]), 11, "every line from both loops is whole")
         (other / "tool.py").write_text("a\nb\n")
         subprocess.run(["git", "-C", str(other), "commit", "-qam", "drop a line"], check=True)
         out = run("drop a line").stdout
@@ -222,7 +225,6 @@ class Confirm(Repo):
         self.commit("bench", **{"GOALS.md": GOALS + "| 1 | tokens per task | eval | costly: `python3 e.py` |\n", "r.py": BENCH,
                                 "e.py": EVAL, ".gitignore": "run.json\n", "tool.py": "a\nb\nc\n", "calls.txt": "10", "ms.txt": "[100, 100, 100]"})
         self.git("checkout", "-q", "-b", "loop")
-        self.fium("baseline", "--record", "keep")
 
     def live(self, *args, tokens="100"):
         code, out = self.fium(*args, "--costly", COUNT=str(self.count), TOKENS=tokens, HERE=os.path.realpath(self.d))

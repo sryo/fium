@@ -144,6 +144,9 @@ def try_main(a):
         return confirm(repo, rows, a)
     if a.idea and not a.record:
         return attempt(repo, a, base, branch, anchor, changes)
+    if a.record == "keep":
+        sys.exit(f'keep_unmeasured: a keep is what a measured try finds, never a record. Commit the attempt, then: fium try "{a.idea or "<idea>"}". '
+                 f"With no keep yet, an attempt is judged against where this branch left {branch}.")
     if a.record:
         row = record(repo, a.idea or "", a.record, a.reason or "")
         return print(f"{row['status']}  {row['commit'][:7]}  {row['idea']}")
