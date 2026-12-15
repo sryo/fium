@@ -94,7 +94,7 @@ def measure(raw, name):
     return out
 
 
-def at_base(repo, sha, cmds, fresh=(), timed=lambda c, x: False, now=None):
+def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False):
     # The base is measured once per commit, in a throwaway worktree beside the repo (so a test that looks for a sibling
     # checkout finds it), and kept only so the next done needn't redo it.
     cache = runs_dir(repo) / f"done-{sha}.raw.json"
@@ -102,9 +102,8 @@ def at_base(repo, sha, cmds, fresh=(), timed=lambda c, x: False, now=None):
     # A costly row runs against the live world (a browser's tabs, a model), so its base is measured now, beside the
     # current tree, never read back from an earlier run.
     # A confirmed keep's runs (fium try --confirm) are its measurement, costly ones included.
-    # A timing kept from an earlier run measured the machine as it was then; it's timed again, and now right after it
-    # (into now), so the load both see is the same.
-    need = [c for c in cmds if c not in have or not have[c].get("confirmed") and (c in fresh or now is not None and timed(c, have[c]))]
+    # A command beside says so runs here right after (into now), so the load both see is the same.
+    need = [c for c in cmds if c not in have or not have[c].get("confirmed") and c in fresh]
     if need:
         clear_left(repo)
         # A timeout stops done or try with SIGTERM; exiting instead of dying lets it remove its copy on the way out.
@@ -119,7 +118,7 @@ def at_base(repo, sha, cmds, fresh=(), timed=lambda c, x: False, now=None):
                     (wt / dep).symlink_to(repo / dep)
             for c in need:
                 have[c] = execute(c, wt)
-                if now is not None and timed(c, have[c]):
+                if now is not None and beside(c, have[c]):
                     now[c] = execute(c, repo)
         finally:
             git(repo, "worktree", "remove", "--force", str(wt))
@@ -442,25 +441,36 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, reuse=Fa
     last = json.loads(here_file.read_text()) if reuse and here_file.exists() else {}
     # A costly row's base is measured fresh each time (at_base), so its now is too.
     last = {c: x for c, x in last.get("raw", {}).items() if c not in costly and c not in live} if last.get("tree") == this_tree(repo) else {}
-    # A timing read from that run was taken beside its base already.
-    timed = lambda c, x: c not in last and any(m.get("noisy", m.get("kind", "time") in NOISY) for m in measure(x, label[c])["metrics"].values())
+    noisy = lambda c, x: [n for n, m in measure(x, label[c])["metrics"].items() if m.get("noisy", m.get("kind", "time") in NOISY)]
+    nf = noise_file(repo)
+    noise = json.loads(Path(nf).read_text()) if nf else {}
+    rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)
     now = {}
     cache = runs_dir(repo) / f"done-{sha}.raw.json"
     kept = json.loads(cache.read_text()) if cache.exists() else {}
-    have = {**at_base(repo, sha, [c for c in cmds if c not in read and c not in fresh], costly, timed, now), **read}
+    at = [c for c in cmds if c not in read and c not in fresh]
+    # An agent eval's base runs every time anyway, so a timing in it is read here right after.
+    have = {**at_base(repo, sha, at, costly, now, lambda c, x: c in costly and noisy(c, x)), **read}
+    raw = {c: now.get(c) or last.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
+    # A timing is judged against the kept base first. Only one that reads worse or too close to call has the base timed
+    # again, with now right after it, so the load both see is the same: a machine's load drifts over a day.
+    def off(c):
+        b, h = measure(have[c], label[c]), measure(raw[c], label[c])
+        return any(judge(n, b["metrics"][n], h["metrics"].get(n), rel(n), None)["verdict"] in ("worse", "inconclusive")
+                   for n in noisy(c, have[c]) if n in h["metrics"])
+    again = [c for c in at if c in have and c not in now and not have[c].get("confirmed") and have[c]["code"] == 0 and raw[c]["code"] == 0 and off(c)]
+    if again:
+        have.update(at_base(repo, sha, again, again, now, lambda c, x: True))
+        raw.update({c: now[c] for c in again if c in now})
     base = {c: measure(raw, label[c]) for c, raw in have.items() if c in cmds}
     new_row = {c for c in cmds if c in fresh and c not in base}
     base.update({c: {"ok": True, "s": 0, "metrics": {}, "limits": {}} for c in new_row})
-    raw = {c: now.get(c) or last.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
     here_file.parent.mkdir(parents=True, exist_ok=True)
     here_file.write_text(json.dumps({"tree": this_tree(repo), "raw": {c: x for c, x in raw.items() if c not in live and x["code"] == 0}}))
     here = {c: measure(x, label[c]) for c, x in raw.items()}
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
-    nf = noise_file(repo)
-    noise = json.loads(Path(nf).read_text()) if nf else {}
     let = accepted(repo, sha)[1]
-    rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)
     print(f"fium done: {'this tree' if dirty else 'HEAD'} against {branch} at {sha[:7]}")
     # The contract comes first: what the change set out to do, each result met once its command passes here.
     items = json.loads(contract_file(repo, sha).read_text())["items"] if contract_file(repo, sha).exists() else []

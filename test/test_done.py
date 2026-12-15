@@ -477,7 +477,22 @@ json.dump(run, open("run.json", "w"))
             self.write(**{"m.py": "print(4)"})
             self.bare()
             out = self.bare()[1]
-            self.assertIn("t: 130 -> 140", out, "the base is timed again, right before now, not read back as 110")
+            self.assertIn("t: 140 -> 150", out, "130 reads worse than the kept 110, so the base is timed again, right before now")
+        finally:
+            n.unlink(missing_ok=True)
+
+    def test_a_timing_that_reads_the_same_against_the_kept_base_isnt_timed_at_the_base_again(self):
+        n = self.d.parent / (self.d.name + ".runs")
+        tm = (f"import json\nopen({str(n)!r}, 'a').write('x')\n"
+              'json.dump({"metrics": {"t": {"dir": "lower", "kind": "time", "samples": [100]}}}, open("tm.json", "w"))\nprint("tm.json")\n')
+        try:
+            self.write(**{"tm.py": tm, "GOALS.md": GOALS + "| 8 | t | `tm.py` | `python3 tm.py` |\n", ".gitignore": "d.txt\n*.json\n"})
+            self.git("add", "."); self.git("commit", "-qm", "timed row")
+            self.write(**{"m.py": "print(4)"})
+            self.bare()
+            self.assertEqual(len(n.read_text()), 2, "the base, then now")
+            out = self.bare()[1]
+            self.assertEqual(len(n.read_text()), 3, "now alone: it reads the same as the kept base\n" + out)
         finally:
             n.unlink(missing_ok=True)
 
