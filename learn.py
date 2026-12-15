@@ -220,7 +220,8 @@ def mine_file(path, since):
                         chain = {"name": u["name"], "shape": u["shape"], "flat": u["flat"], "n": 1, "ts": ts, "sess": sess,
                                  "call": excerpt(u["flat"])} if failed else None
     flush_chain(chain, sig)
-    if ran_done:
+    # A tools filter mines only those calls, and a landing is a shell call.
+    if ran_done and (not tools or re.search(tools, "Bash")):
         unheeded(path, since, sig)
     return out
 
