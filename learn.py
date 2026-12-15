@@ -266,24 +266,15 @@ def today_signals():
 
 
 def lore_signals(since):
-    """Dead ends any agent, from any vendor, noted in the repo's lore log (github.com/sryo/lore)."""
-    common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=REPO, capture_output=True, text=True).stdout.strip()
-    log = os.path.join(REPO, common, "lore", "log") if common else ""
-    if not os.path.isfile(log):
+    """Dead ends any agent, from any vendor, noted in the repo's lore log (github.com/sryo/lore), with lore's own ids."""
+    script = os.path.join(REPO, ".lore", "lore")
+    if not os.access(script, os.X_OK):
         return []
-    rows = []
-    with open(log, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            p = line.split("\t")
-            if len(p) == 5:
-                h = 5381
-                for c in line.encode():
-                    h = (h * 33 + c) % 2**32
-                rows.append((f"{h:08x}"[1:], p))
-    learned = " ".join(p[4] for _, p in rows if p[3] == "learn")
+    r = subprocess.run([script, "log", "--ids"], cwd=REPO, capture_output=True, text=True, errors="replace")
+    rows = [p for p in (l.split("\t") for l in r.stdout.splitlines()) if r.returncode == 0 and len(p) == 6]
+    learned = " ".join(p[5] for p in rows if p[4] == "learn")
     out = []
-    for lid, (ts, agent, _, kind, text) in rows:
+    for lid, ts, agent, _, kind, text in rows:
         t = parse_ts(ts)
         if kind == "dead" and not (since and t and t < since):
             out.append({"kind": "error", "project": CFG["projects"][0], "source": "lore", "session": agent, "ts": ts,

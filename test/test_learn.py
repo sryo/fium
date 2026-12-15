@@ -1,13 +1,6 @@
 import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
-
-def lore_id(line):
-    h = 5381
-    for c in line.encode():
-        h = (h * 33 + c) % 2**32
-    return f"{h:08x}"[1:]
-
 FIUM = Path(__file__).resolve().parent.parent / "fium"
 
 HINTS = """HINTS = [
@@ -191,18 +184,15 @@ class Learn(unittest.TestCase):
         self.assertEqual(errs["error: in appendchild: oops"]["source"], "journal")
 
     def test_mine_reads_dead_ends_from_the_lore_log(self):
-        # lore (github.com/sryo/lore) keeps every agent's notes, any vendor, in <git-common-dir>/lore/log.
-        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
-        log = Path(self.repo, ".git", "lore", "log")
-        log.parent.mkdir(parents=True)
-        dead = "2026-10-30T12:00:00Z\tcodex\tabc1234\tdead\t`sort -V` is GNU only: exit 2 on macOS"
-        lid = lore_id(dead)
-        log.write_text("\n".join([
-            "2026-10-30T11:00:00Z\tclaude\tabc1234\tdid\tstarted the parser",
-            dead,
-            "2026-10-30T12:05:00Z\tgemini\tabc1234\tdead\tnpm ci hangs behind the proxy",
-            f"2026-10-30T12:10:00Z\tclaude\tabc1234\tlearn\tsort with `sort -t. -n` instead, see {lid}",
-        ]) + "\n")
+        # lore (github.com/sryo/lore) keeps every agent's notes, any vendor; `.lore/lore log --ids` gives them with lore's own ids.
+        script = Path(self.repo, ".lore", "lore")
+        script.parent.mkdir(parents=True)
+        rows = ["1111111\t2026-10-30T11:00:00Z\tclaude\tabc1234\tdid\tstarted the parser",
+                "2222222\t2026-10-30T12:00:00Z\tcodex\tabc1234\tdead\t`sort -V` is GNU only: exit 2 on macOS",
+                "3333333\t2026-10-30T12:05:00Z\tgemini\tabc1234\tdead\tnpm ci hangs behind the proxy",
+                "4444444\t2026-10-30T12:10:00Z\tclaude\tabc1234\tlearn\tsort with `sort -t. -n` instead, see 2222222"]
+        script.write_text("#!/bin/sh\n[ \"$1 $2\" = 'log --ids' ] || exit 1\ncat <<'EOF'\n" + "\n".join(rows) + "\nEOF\n")
+        script.chmod(0o755)
         errs = [s for s in self.mine("--all") if s.get("source") == "lore"]
         self.assertEqual([(s["session"], s["hinted"]) for s in errs], [("codex", True), ("gemini", False)])
         self.assertEqual(errs[0]["kind"], "error")
