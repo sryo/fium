@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from learn import NOT_THE_USER  # noqa: E402
+from transcript import NOT_THE_USER  # noqa: E402
 from replycheck import landed_unheard  # noqa: E402
 
 

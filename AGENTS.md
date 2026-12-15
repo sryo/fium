@@ -19,6 +19,7 @@
 - `away.py`: away
 - `replycheck.py`: replycheck
 - `learn.py`: learn
+- `transcript.py`: reading a session's transcript, for replycheck, learn and bench/hook.py
 - `templates/`: what new copies
 - `bench/`: fium's bench
 - `test/`: a file per module

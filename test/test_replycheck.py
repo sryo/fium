@@ -65,10 +65,10 @@ class Landing(unittest.TestCase):
     # W3/K3: a change lands only once fium done says it can merge, or the user says it can.
     def test_only_parse_the_current_turn_unless_a_result_needs_an_earlier_command(self):
         from unittest.mock import patch
-        import replycheck
+        import transcript
         old = [entry("assistant", text("done"))] * 500
         tail = [entry("user", text("check this")), use("d", "fium done"), res("d", NOT_DONE), use("p", "git push"), res("p", "")]
-        with patch.object(replycheck, "entry", wraps=replycheck.entry) as read:
+        with patch.object(transcript, "entry", wraps=transcript.entry) as read:
             self.assertIn("got worse", landed_unheard(old + tail))
             self.assertEqual(read.call_count, len(tail))
         self.assertIn("got worse", landed_unheard(old + [tail[1], tail[0]] + tail[2:]))

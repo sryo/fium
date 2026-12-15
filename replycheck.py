@@ -1,9 +1,9 @@
 """replycheck: a turn-end hook that sends back a reply carrying a rule's id, a goal's number or a cap's level (W4), or one
 that landed a change while fium done's last word on it was that it isn't done (W3, K3)."""
-import datetime, json, mmap, re, sys
+import datetime, json, re, sys
 from pathlib import Path
 
-from learn import NOT_DONE, landing, said_by_user, parse_ts, runs_done
+from transcript import NOT_DONE, by_user, landing, parse_ts, recent_entries, runs_done
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
@@ -18,23 +18,6 @@ def found(text, ids):
     text = re.sub(r"```.*?```", "", text, flags=re.S)
     pat = "|".join([r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(sorted(ids)), "(?i:%s)" % GOAL, CAPS])
     return [m.group(0) for m in re.finditer(pat, text)]
-
-
-def entry(line):
-    # A transcript line as (row, message, content blocks, their texts), or None when it isn't one.
-    try:
-        row = json.loads(line)
-        m = row.get("message") or {}
-    except (ValueError, AttributeError):
-        return None
-    c = m.get("content")
-    blocks = [{"type": "text", "text": c}] if isinstance(c, str) else c if isinstance(c, list) else []
-    return row, m, blocks, [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
-
-
-def by_user(row, m, texts):
-    # The person spoke: not a tool result, a reminder or a hook's words.
-    return bool(m.get("role") == "user" and said_by_user(" ".join(texts)) and not row.get("isMeta"))
 
 
 def turn_text(lines):
@@ -54,36 +37,6 @@ def saved_for(cwd):
     from done import saved_verdict
     top = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
     return saved_verdict(Path(top)) if top else None
-
-
-def backwards(path):
-    with path.open("rb") as f:
-        if not f.seek(0, 2):
-            return
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            end = len(data)
-            while end > 0:
-                start = data.rfind(b"\n", 0, end) + 1
-                yield data[start:end]
-                end = start - 1
-
-
-def recent_entries(lines):
-    # Only a tool result can depend on a command from before the last user message.
-    tail, pending = [], set()
-    source = backwards(lines) if isinstance(lines, Path) else reversed(lines)
-    for item in filter(None, map(entry, source)):
-        row, m, blocks, texts = item
-        tail.append(item)
-        for b in reversed(blocks):
-            if isinstance(b, dict):
-                if b.get("type") == "tool_result":
-                    pending.add(b.get("tool_use_id"))
-                elif b.get("type") == "tool_use":
-                    pending.discard(b.get("id"))
-        if not pending and by_user(row, m, texts):
-            break
-    return reversed(tail)
 
 
 def landed_unheard(lines, saved=lambda: None):
