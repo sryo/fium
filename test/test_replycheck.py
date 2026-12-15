@@ -197,6 +197,20 @@ class Landing(unittest.TestCase):
         for cmd in ("git merge -q feature", "gh pr merge 12 --squash", "git -C ~/x push"):
             self.assertIsNotNone(landed_unheard([use("d", "fium done"), res("d", NOT_DONE), use("c", cmd), res("c", "")]), cmd)
 
+    def test_landings_inside_a_shell_with_git_config_or_through_an_mcp_merge(self):
+        ran = lambda *last: landed_unheard([use("d", "fium done"), res("d", NOT_DONE), *last])
+        for cmd in ('sh -c "cd x && git push"', "bash -c 'git push origin fix'", 'zsh -c "git merge feature"',
+                    "git -c core.sshCommand=ssh push", "git -c 'user.name=x' -C ~/x merge -q fix"):
+            self.assertIsNotNone(ran(use("c", cmd), res("c", "")), cmd)
+        for cmd in ('sh -c "git commit -qam x"', "bash -c 'git merge origin/main'"):
+            self.assertIsNone(ran(use("c", cmd), res("c", "")), cmd)
+        mcp = lambda name, inp: [entry("assistant", {"type": "tool_use", "id": "m", "name": name, "input": inp}),
+                                 res("m", "ok")]
+        self.assertIsNotNone(ran(*mcp("mcp__ccd_pr__set_auto_merge", {"enabled": True})))
+        self.assertIsNotNone(ran(*mcp("mcp__github__merge", {"pull_number": 3})))
+        self.assertIsNone(ran(*mcp("mcp__ccd_pr__set_auto_merge", {"enabled": False})), "turning auto-merge off lands nothing")
+        self.assertIsNone(ran(*mcp("mcp__ccd_pr__get_status", {})))
+
     def test_a_turn_that_stops_with_the_contract_unmet_is_sent_back_unless_it_asks(self):
         left = lambda: ["empty input parses"]
         v = verdict({"last_assistant_message": "All set."}, IDS, left)

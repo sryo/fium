@@ -7,7 +7,9 @@ from pathlib import Path
 NOT_DONE = re.compile(r"^(Not done|Not measured yet|Couldn't measure|Not checked by hand|Dropped from How we know)|got worse past its margin|"
                       r"no number shows|It isn't done", re.M)
 # A push, a merge of something other than the base, or gh's merge: a commit alone is how a fix gets measured again (K2).
-LANDS = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?(push|merge)\b(?!\s+(?:-\S+\s+)*(?:origin/)?(?:main|master)\b)|\bgh\s+pr\s+(merge)\b")
+# A tool that merges a pull request lands one too, unless it turns auto-merge off.
+MERGES = re.compile(r"(?:set_auto_merge|merge|merge_pull_request)$")
+LANDS = re.compile(r"\bgit\s+(?:-[cC]\s+\S+\s+)*(push|merge)\b(?!\s+(?:-\S+\s+)*(?:origin/)?(?:main|master)\b)|\bgh\s+pr\s+(merge)\b")
 # Text in the user's place that isn't the user: another session, a harness relay, a hook's feedback, the app.
 NOT_THE_USER = re.compile(r"\A\s*(<|\[Workflow harness|\[Request interrupted|Stop hook feedback|Another Claude session|Background \(from the session|"
                           r"This session is being continued)")
@@ -38,6 +40,9 @@ def shell(cmd):
         out.append(cmd[i:m.start()])
         i = len(cmd) if end < 0 else end + len(m[2]) + 1
     cmd = "".join(out) + cmd[i:]
+    # What a shell is handed to run with -c is a command too.
+    cmd = re.sub(r"\b(?:ba|z|da)?sh\s+(?:-\w+\s+)*?-[a-z]*c\s+(?:\"((?:\\.|[^\"\\])*)\"|'([^']*)')",
+                 lambda m: (m[2] if m[1] is None else re.sub(r'\\(.)', r'\1', m[1])) + " ;", cmd)
     return re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "''", cmd)
 
 
@@ -137,18 +142,21 @@ def unheard(entries, saved=None, cwd="."):
         for b in blocks:
             if not isinstance(b, dict):
                 continue
-            if b.get("type") == "tool_use" and b.get("name") == "Bash":
-                uses[b.get("id")] = ((b.get("input") or {}).get("command", ""), row.get("cwd") or cwd)
+            if b.get("type") == "tool_use":
+                inp = b.get("input") or {}
+                cmd = inp.get("command", "") if b.get("name") == "Bash" else ""
+                what = landing(cmd) if cmd else MERGES.search(b.get("name", "")) and inp.get("enabled") is not False and b["name"]
+                if cmd or what:
+                    uses[b.get("id")] = (cmd, row.get("cwd") or cwd, what)
             elif b.get("type") == "tool_result" and b.get("tool_use_id") in uses:
-                (cmd, here), out = uses.pop(b["tool_use_id"]), b.get("content")
+                (cmd, here, what), out = uses.pop(b["tool_use_id"]), b.get("content")
                 out = out if isinstance(out, str) else " ".join(x.get("text", "") for x in out or [] if isinstance(x, dict))
                 if saved is None and runs_done(cmd):
                     said = [l.strip() for l in out.splitlines() if NOT_DONE.search(l)]
                     shown = None if "it can merge" in out else {"code": 1, "said": said, "at": row.get("timestamp"), "call": cmd} if said else shown
-                what = landing(cmd)
                 if not what:
                     continue
-                v = shown if saved is None else saved(top(where(cmd, here)))
+                v = shown if saved is None else saved(top(where(cmd, here) if cmd else here))
                 # A saved verdict counts only when it was saved before this landing and after the user last spoke.
                 at, when = parse_ts((v or {}).get("at")), ts or datetime.datetime.now(datetime.timezone.utc)
                 if v and v.get("code") and (saved is None or at and at <= when and spoke is not True and (not spoke or at > spoke)):
