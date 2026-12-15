@@ -1,5 +1,6 @@
 """fium survey, status, grep and new: the repos under a folder, read at each one's base, and new ones from the templates."""
 import json, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from check import check, git, repos_under
@@ -20,20 +21,23 @@ def survey(base, min_repos=3):
     # A template heading's NAME matches any project name.
     known = {f: [re.compile("^" + re.escape(h).replace("name", ".+") + "$") for h in headings((HOME / "templates" / f).read_text())]
              for f in SURVEYED}
+    def one(d):
+        # A repo's findings, its headings the templates lack, and the rule ids its last 500 commits cite.
+        added = {f: [h for h in (headings((d / f).read_text()) if (d / f).is_file() else ()) if not any(rx.match(h) for rx in known[f])]
+                 for f in SURVEYED}
+        log = git(d, "log", "-500", "--format=%B").stdout
+        return check(d), added, [rid for rid in ids if re.search(rf"\b{rid}\b", log)]
     failures, adds, cited, passing = {}, {f: {} for f in SURVEYED}, {}, 0
-    for d in repos:
-        fs = check(d)
-        passing += not any(f["level"] == "error" for f in fs)
-        for r in {f["rule"] for f in fs}:
-            failures[r] = failures.get(r, 0) + 1
-        for f in SURVEYED:
-            p = d / f
-            for h in headings(p.read_text()) if p.is_file() else ():
-                if not any(rx.match(h) for rx in known[f]):
+    # Each repo is read beside the others, as check --all does.
+    with ThreadPoolExecutor() as pool:
+        for fs, added, rids in pool.map(one, repos):
+            passing += not any(f["level"] == "error" for f in fs)
+            for r in {f["rule"] for f in fs}:
+                failures[r] = failures.get(r, 0) + 1
+            for f, hs in added.items():
+                for h in hs:
                     adds[f][h] = adds[f].get(h, 0) + 1
-        log = subprocess.run(["git", "-C", str(d), "log", "--format=%B"], capture_output=True, text=True).stdout
-        for rid in ids:
-            if re.search(rf"\b{rid}\b", log):
+            for rid in rids:
                 cited[rid] = cited.get(rid, 0) + 1
     drift = {f: {h: n for h, n in sorted(hs.items(), key=lambda x: -x[1]) if n >= min_repos} for f, hs in adds.items()}
     return {"repos": len(repos), "passing": passing,
