@@ -47,6 +47,11 @@ def metrics_table(text):
     return "\n".join(lines[:start]), [l for l in lines[start:stop] if l.startswith("|")]
 
 
+def row_cells(line):
+    # A table row's cells; a cell may hold a pipe written \|, as in a shell command.
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
 def columns(head):
     # The Where and Run columns' indexes in a header's lowercased cells, by name, else by the template's position.
     def col(names, pos):
@@ -79,15 +84,30 @@ def check_goals(root):
             out.append(finding("G2", "warn", "GOALS.md", "the metrics table has no Run column, so fium done can't measure it",
                                "add | Run | to each row: `the command`, live: `a command on live state`, or by hand"))
         for r in table[2:]:
-            cells = [c.strip() for c in r.strip().strip("|").split("|")]
+            cells = row_cells(r)
             if len(cells) < 3 or not cells[1] or not cells[2]:
                 out.append(finding("G2", "error", "GOALS.md", f"metric row without a metric or a where: {r.strip()}",
                                    "name the command or file that measures it"))
             elif run is not None and not (cells[run] if len(cells) > run else ""):
                 out.append(finding("G2", "warn", "GOALS.md", f"row without a Run cell: {r.strip()}",
                                    "`the command`, live: `a command on live state`, or by hand"))
+            elif run is not None and misspelt_kind(cells[run]):
+                out.append(finding("G2", "error", "GOALS.md", f"unknown_run_kind: fium done reads this Run cell as by hand: {cells[run]}",
+                                   "spell it `cmd`, live: `cmd`, costly: `cmd` or blocked: why, optionally after when <glob>:"))
         out += check_promises(root, table, run)
     return out
+
+
+# A Run cell fium done measures, as done.py reads it; anything else is by hand.
+RUN_CELL = re.compile(r"(?:when\s+(.+?):\s+)?(?:(live|costly):\s*)?`(.+)`")
+
+
+def misspelt_kind(cell):
+    # A word and a colon before a command in backticks, or a known kind without them, reads as by hand: a typo
+    # (`lvie:`) would quietly stop measuring the row.
+    rest = re.sub(r"^when\s+.+?:\s+", "", cell)
+    m = re.match(r"([A-Za-z]+):\s*(`?)", rest)
+    return bool(m) and not RUN_CELL.fullmatch(cell) and m[1] != "blocked" and bool(m[2] or m[1].lower() in ("live", "costly"))
 
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"

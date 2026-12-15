@@ -195,6 +195,18 @@ Cosas.
             (self.root / "GOALS.md").write_text(GOALS.replace("`make bench`", run))
             self.assertNotIn("G2", rules(check(self.root)[1]), run)
 
+    def test_a_run_cell_with_a_misspelt_kind_fails(self):
+        # done reads a Run cell it doesn't know as by hand, so `lvie:` silently stopped measuring its row.
+        make(self.root)
+        for run, bad in (("lvie: `du -sk data`", True), ("live: du -sk data", True), ("Live: `x`", True),
+                         ("live: `du -sk data`", False), ("costly: `x`", False), ("when src/*.py: `make bench`", False),
+                         ("by hand: `x` and look", False), ("blocked: needs a port", False), ("manual: look at it", False)):
+            (self.root / "GOALS.md").write_text(GOALS.replace("`make bench`", run))
+            hits = [x for x in check(self.root)[1] if x["msg"].startswith("unknown_run_kind:")]
+            self.assertEqual(bool(hits), bad, run)
+            if bad:
+                self.assertEqual(hits[0]["level"], "error")
+
     def test_agents_says_to_judge_a_change_with_fium_done(self):
         make(self.root)
         plain = AGENTS.replace("A change is done when `fium done` says so.\n", "")
