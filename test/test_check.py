@@ -56,7 +56,8 @@ def make(root, **over):
 
 
 def check(root, env=None):
-    r = subprocess.run([sys.executable, str(FIUM), "check", "--json", str(root)], capture_output=True, text=True,
+    # --rules: a fixture's bench/checks run only in the tests about them.
+    r = subprocess.run([sys.executable, str(FIUM), "check", "--rules", "--json", str(root)], capture_output=True, text=True,
                        env={**os.environ, **(env or {})})
     return r.returncode, json.loads(r.stdout)
 
@@ -165,6 +166,19 @@ Cosas.
         self.assertEqual(code, 1)
         self.assertIn("G2", rules(f, "error"))
 
+    def test_goals_with_no_numbered_goals_or_no_rows_fail(self):
+        # A GOALS.md that promises nothing, or measures nothing, let a project pass with everything unbuilt.
+        for goals, code in ((GOALS.replace("1. **Fast.**", "Fast."), "no_goals:"),
+                            (GOALS.replace("| 1 | p50 per call | `bench/baseline.json` | `make bench` |\n", ""), "no_rows:"),
+                            ("# demo: goals\n\nThings.\n", "no_goals:")):
+            make(self.root, **{"GOALS.md": goals})
+            code_, f = check(self.root)
+            self.assertEqual(code_, 1, goals)
+            hit = [x for x in f if x["rule"] == "G2" and x["level"] == "error" and x["msg"].startswith(code)]
+            self.assertTrue(hit, (code, f))
+            self.assertTrue(hit[0]["fix"], hit)
+            (self.root / "CLAUDE.md").unlink()
+
     def test_metric_row_needs_where(self):
         make(self.root, **{"GOALS.md": GOALS.replace("| `bench/baseline.json` |", "|  |")})
         _, f = check(self.root)
@@ -181,6 +195,26 @@ Cosas.
         for run in ("live: `du -sk data`", "by hand"):
             (self.root / "GOALS.md").write_text(GOALS.replace("`make bench`", run))
             self.assertNotIn("G2", rules(check(self.root)[1]), run)
+
+    def test_a_run_cell_with_a_misspelt_kind_fails(self):
+        # done reads a Run cell it doesn't know as by hand, so `lvie:` silently stopped measuring its row.
+        make(self.root)
+        for run, bad in (("lvie: `du -sk data`", True), ("live: du -sk data", True), ("Live: `x`", True),
+                         ("live: `du -sk data`", False), ("costly: `x`", False), ("when src/*.py: `make bench`", False),
+                         ("by hand: `x` and look", False), ("blocked: needs a port", False), ("manual: look at it", False)):
+            (self.root / "GOALS.md").write_text(GOALS.replace("`make bench`", run))
+            hits = [x for x in check(self.root)[1] if x["msg"].startswith("unknown_run_kind:")]
+            self.assertEqual(bool(hits), bad, run)
+            if bad:
+                self.assertEqual(hits[0]["level"], "error")
+
+    def test_following_the_fix_for_a_goal_without_a_row_leaves_no_finding(self):
+        make(self.root, **{"GOALS.md": GOALS.replace("1. **Fast.**", "1. **Fast.**\n2. **Small.**")})
+        fix = next(x["fix"] for x in check(self.root)[1] if "goal 2" in x["msg"])
+        row = fix.removeprefix("add: ")
+        (self.root / "GOALS.md").write_text(GOALS.replace("1. **Fast.**", "1. **Fast.**\n2. **Small.**")
+                                            .replace("`make bench` |\n", "`make bench` |\n" + row + "\n"))
+        self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], row)
 
     def test_agents_says_to_judge_a_change_with_fium_done(self):
         make(self.root)
@@ -280,7 +314,7 @@ Cosas.
         make(self.root, **{"bench/checks": "touch ran\n"})
         other = self.root.parent / "other"
         make(other, **{"bench/checks": "touch ran\n"})
-        r = subprocess.run([sys.executable, str(FIUM), "check", "--own", str(self.root)], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(FIUM), "check", str(self.root)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.root / "ran").exists())
         self.assertFalse((other / "ran").exists())
@@ -305,10 +339,16 @@ Cosas.
         self.assertEqual(list(json.loads(r.stdout)), ["demo"])
         self.assertFalse((self.root / "ran").exists())
 
-    def test_rules_needs_all(self):
+    def test_rules_runs_no_bench_checks_in_one_repo_either(self):
+        make(self.root, **{"bench/checks": "touch ran\nfalse\n"})
         r = subprocess.run([sys.executable, str(FIUM), "check", "--rules", str(self.root)], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.returncode, 0, r.stdout)
         self.assertFalse((self.root / "ran").exists())
+        r = subprocess.run([sys.executable, str(FIUM), "check", str(self.root)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, "plain check runs the repo's own checks")
+        self.assertTrue((self.root / "ran").exists())
+        self.assertEqual(subprocess.run([sys.executable, str(FIUM), "check", "--own", str(self.root)], capture_output=True).returncode, 2,
+                         "--own is gone: plain check already runs them")
 
     def test_a_check_with_globs_runs_only_when_the_change_touches_them(self):
         make(self.root, **{"bench/checks": "when src/*.py: sh -c 'echo transcripts lack the field >&2; exit 1'\n"})
@@ -397,7 +437,7 @@ Cosas.
 
     def test_g2_every_command_the_cli_or_readme_promises_is_measured_or_says_why_not(self):
         cli = ("#!/usr/bin/env python3\nimport argparse\nap = argparse.ArgumentParser(prog='demo')\nsub = ap.add_subparsers()\n"
-               "for c in ('run', 'stop', 'serve'):\n    sub.add_parser(c, help=c + ' it')\nap.parse_args()\n")
+               "sub.add_parser('run')\nsub.add_parser( \"stop\", help='stop it')\nsub.add_parser('serve')\nsub.add_parser('halt')\nap.parse_args()\n")
         readme = README.replace("## Use\nRun it.", "## Use\n```bash\ndemo run\n```\nThen `demo stop`, or `demo tidy` to clean up.")
         goals = GOALS.replace("`make bench` |", "`./demo run --bench` |\n| 1 | `demo serve` answers | manual | blocked: needs a port CI lacks |")
         make(self.root, **{"demo": cli, "README.md": readme, "GOALS.md": goals, "test/test_demo.py": 'run(["demo", "stop"])\n'})
@@ -405,18 +445,27 @@ Cosas.
         code, f = check(self.root)
         hits = [x for x in f if x["rule"] == "G2"]
         self.assertEqual(len(hits), 1, hits)
-        self.assertEqual(hits[0]["level"], "warn")
+        self.assertEqual(hits[0]["level"], "error", "a promise nothing measures fails the check")
         self.assertIn("demo stop", hits[0]["msg"], "a test no row runs measures nothing")
         self.assertIn("demo tidy", hits[0]["msg"], "the README's usage promises it too")
+        self.assertIn("demo halt", hits[0]["msg"], "the CLI alone promises it")
         for ok in ("demo run", "demo serve"):
             self.assertNotIn(ok, hits[0]["msg"])
         self.assertIn("blocked:", hits[0]["fix"])
         (self.root / "GOALS.md").write_text(goals.replace("| 1 | p50", "| 1 | `demo stop` time, `demo tidy` | `x` | `make other` |\n| 1 | p50"))
         hit = next(x for x in check(self.root)[1] if x["rule"] == "G2")
         self.assertIn("demo stop", hit["msg"], "named in a Metric cell, run by nothing")
+        goals = goals.replace("| 1 | `demo serve`", "| 1 | `demo halt` | manual | blocked: not built yet |\n| 1 | `demo serve`")
         (self.root / "GOALS.md").write_text(goals.replace("| 1 | `demo serve`", "| 1 | tests passing | `test/` | `python3 -m unittest discover -s test` |\n"
                                                                     "| 1 | `demo tidy` | manual | blocked: not built yet |\n| 1 | `demo serve`"))
         self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], "a test a row runs counts")
+        for test, invoked in (('self.assertIn("stop", out)\nx = {"stop": 1}\n', False), ('self.assertIn("stop", demo_out)\n', False),
+                              ('call(demolish, "stop")\n', False), ('x = opts.get("stop")\n', False), ('sh("demo stop --now")\n', True),
+                              ('out = run("stop", "--now")\n', True),
+                              ('subprocess.run([sys.executable, str(DEMO), "stop"])\n', True)):
+            (self.root / "test/test_demo.py").write_text(test)
+            hits = [x for x in check(self.root)[1] if x["rule"] == "G2"]
+            self.assertEqual(not hits, invoked, test)
 
     def test_g2_fiums_own_commands_are_each_measured(self):
         _, f = check(ROOT)
@@ -436,6 +485,26 @@ Cosas.
         env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
         subprocess.run([sys.executable, str(FIUM), "check", "--all", self.tmp.name], capture_output=True, env=env)
         self.assertEqual((g("rev-parse", "HEAD"), g("status", "--porcelain", "--ignored")), before)
+
+    def test_check_reads_a_clis_subcommands_without_running_it(self):
+        # check --all ran every repo's CLI with --help; a script that ignores --help does whatever it does.
+        cli = "#!/bin/sh\n# argparse: sub.add_parser('go')\ntouch ran\n"
+        make(self.root, **{"demo": cli, "GOALS.md": GOALS.replace("`make bench` |", "`make bench` |\n| 1 | `demo go` | manual | blocked: x |")})
+        os.chmod(self.root / "demo", 0o755)
+        code, f = check(self.root)
+        self.assertFalse((self.root / "ran").exists())
+        self.assertEqual((code, f), (0, []))
+        (self.root / "GOALS.md").write_text(GOALS)
+        self.assertIn("demo go", next(x["msg"] for x in check(self.root)[1] if x["rule"] == "G2"))
+
+    def test_check_imports_only_what_it_runs(self):
+        # Every command imported every module, so check paid for done, compare and learn.
+        code = (f"import runpy, sys; sys.argv = ['fium', 'check', {str(self.root)!r}]\n"
+                f"try: runpy.run_path({str(FIUM)!r}, run_name='__main__')\nexcept SystemExit: pass\n"
+                "print(sorted({'done', 'compare', 'tries', 'learn', 'replycheck', 'repos', 'away'} & set(sys.modules)))")
+        make(self.root)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "[]", r.stdout + r.stderr)
 
     def test_agents_md_needs_no_test_heading(self):
         make(self.root, **{"AGENTS.md": "# demo\n\n## Build\nmake\nA change is done when `fium done` says so.\n"})
@@ -459,9 +528,29 @@ Cosas.
         self.assertNotEqual(again.returncode, 0)
         self.assertIn("exists", again.stderr)
 
+    def test_template_text_left_in_fails_once_the_project_has_a_commit(self):
+        # A project kept the template's "DO THING" and "what is measured" lines and still passed with nothing built.
+        r = subprocess.run([sys.executable, str(FIUM), "new", "zebra"], capture_output=True, text=True, cwd=self.tmp.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        root = Path(self.tmp.name) / "zebra"
+        code, f = check(root)
+        hits = [x for x in f if x["msg"].startswith("unfilled_template:")]
+        self.assertEqual((code, {x["level"] for x in hits}), (0, {"warn"}), "a fresh fium new may still pass")
+        self.assertEqual({x["file"] for x in hits}, {"GOALS.md", "README.md"})
+        self.assertTrue(any("DO THING" in x["msg"] for x in hits), hits)
+        self.assertTrue(any("what is measured" in x["msg"] for x in hits), hits)
+        g = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, check=True)
+        g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start")
+        code, f = check(root)
+        self.assertEqual(code, 1)
+        self.assertEqual({x["level"] for x in f if x["msg"].startswith("unfilled_template:")}, {"error"})
+        (root / "README.md").write_text("# zebra\n\nzebra stripes things.\n\n## Use\n```bash\nzebra go\n```\n")
+        self.assertNotIn("README.md", {x["file"] for x in check(root)[1] if x["msg"].startswith("unfilled_template:")},
+                         "headings it keeps are the project's own")
+
     def test_new_project_leaves_the_caps_to_the_owner(self):
         r = subprocess.run([sys.executable, str(FIUM), "new", "zebra"], capture_output=True, text=True, cwd=self.tmp.name)
-        self.assertRegex(r.stdout, r"Caps:.*ask", "the template's Caps line is a default only the user may change (K6)")
+        self.assertRegex(r.stdout, r"Caps:.*ask", "the template's Caps line is a default only the user may change (K5)")
 
     def test_new_project_tells_the_agent_the_codebase_is_its_own_to_shape(self):
         subprocess.run([sys.executable, str(FIUM), "new", "zebra"], capture_output=True, text=True, cwd=self.tmp.name)
@@ -479,6 +568,10 @@ class Docs(unittest.TestCase):
         for doc in ("SKILL.md", "across.md", "loop.md", "discover.md", "AGENTS.md", "README.md", "templates/GOALS.md", "templates/AGENTS.md"):
             cited = set(re.findall(r"\b([A-Z]\d+)\b", (ROOT / doc).read_text()))
             self.assertEqual(cited - ids, set(), doc)
+        # Tests hold made-up ids as data (R1 a plan's result, K50 a chip); a citation is in parentheses or opens a comment.
+        for test in (ROOT / "test").glob("*.py"):
+            cited = set(re.findall(r"\(([A-Z]\d+)\)|#\s*([A-Z]\d+)\b", test.read_text()))
+            self.assertEqual({c for pair in cited for c in pair if c} - ids, set(), test.name)
 
     def test_a_project_asked_for_is_done_only_when_every_readme_promise_is_built(self):
         # A promise the plan left out went unbuilt while fium done passed; done covers the README, not only the plan.
@@ -496,6 +589,11 @@ class Docs(unittest.TestCase):
         w5 = re.search(r"^- \*\*W5\*\* .*$", rules, re.M)[0]
         self.assertIn("The project is yours while you work in it", w5)
         self.assertIn("landing it is yours too", w5, "the user's done (K3) is the go-ahead for the commit, merge and push")
+        self.assertIn("`fium done` exits 0", w5, "a clean verdict needs no second yes")
+        self.assertIn("a loop or across run never pushes", w5)
+        self.assertNotIn("Push only", (ROOT / "SKILL.md").read_text(), "who lands a change is said once, in W5")
+        for doc in ("loop.md", "across.md"):
+            self.assertRegex((ROOT / doc).read_text(), r"never push[^\n]*\(W5\)", doc)
         self.assertIn("every branch", w5)
         self.assertIn("merge it or discard it", w5, "a stale branch is settled, not reported")
         self.assertIn("without asking", w5)
@@ -507,6 +605,50 @@ class Docs(unittest.TestCase):
         self.assertIn("cheaper model than yours", sessions)
         self.assertIn("gets a follow-up", sessions)
         self.assertIn("Never do its work yourself", sessions)
+
+    def test_one_rule_says_a_test_is_never_noticed(self):
+        # Two rules said it, so an agent read two rules for one thing.
+        rules = (ROOT / "RULES.md").read_text()
+        self.assertNotRegex(rules, r"\*\*L3\b")
+        l5 = re.search(r"^- \*\*L5 ✓\*\* .*$", rules, re.M)[0]
+        for part in ("never noticed", "loft", "fium away", "silenced"):
+            self.assertIn(part, l5)
+
+    def test_when_globs_are_defined_in_one_rule(self):
+        rules = (ROOT / "RULES.md").read_text()
+        self.assertEqual(len(re.findall(r"touches a file a glob matches", rules)), 1)
+        f4 = re.search(r"^- \*\*F4 ✓\*\* .*$", rules, re.M)[0]
+        self.assertIn("touches a file a glob matches", f4)
+        for rid in ("G2", "L5"):
+            self.assertIn("F4", re.search(rf"^- \*\*{rid} ✓\*\* .*$", rules, re.M)[0], rid)
+
+    def test_commit_before_measuring_is_only_compares_rule(self):
+        # fium done measures a dirty tree, so a rule saying always commit first contradicted it.
+        k2 = re.search(r"^- \*\*K2\*\* .*$", (ROOT / "RULES.md").read_text(), re.M)[0]
+        self.assertTrue(k2.startswith("- **K2** `fium compare`"), k2)
+        self.assertIn("fium done", k2)
+
+    def test_done_is_defined_once_in_k3(self):
+        # The Cost intro, K3, W3 and the skill each said what done is, a little differently.
+        rules = (ROOT / "RULES.md").read_text()
+        rule = lambda rid: re.search(rf"^- \*\*{rid}( ✓)?\*\* .*$", rules, re.M)[0]
+        self.assertIn("`fium done` exiting 0", rule("K3"))
+        self.assertNotRegex(rules.split("## Cost (K)")[1].split("- **K1**")[0], r"(?i)\bdone\b", "the Cost intro defines nothing")
+        self.assertNotRegex(rule("W3"), r"\bDone is\b")
+        self.assertIn("(K3)", rule("W3"))
+        judge = (ROOT / "SKILL.md").read_text().split("## Judge a change")[1].split("\n## ")[0]
+        self.assertNotIn("keeps it open too", judge, "what holds a change is listed in K3")
+
+    def test_skill_gives_the_exact_fium_done_commands(self):
+        # Agents read fium done --help about twice a change to find these forms.
+        skill = (ROOT / "SKILL.md").read_text()
+        for form in ('`fium done --start --expect "<R>" "<test cmd>"`', '`fium done --by-hand "<row words>" "<what you saw>"`',
+                     "`fium done --costly`"):
+            self.assertIn(form, skill)
+        self.assertIn("one `--expect` per R", skill)
+        self.assertIn("one `--by-hand` per row", skill)
+        self.assertIn("once per tree", skill)
+        self.assertIn("never pipe it through grep or tail", skill)
 
     def test_check_reports_exactly_the_ticked_rules(self):
         # A finding cites a rule that still exists, and a rule marked as checked has a check behind it.
@@ -559,7 +701,7 @@ class Docs(unittest.TestCase):
     def test_readme_names_learning_and_the_skill_names_what_the_user_sets(self):
         use = re.search(r"^## Use\n(.*)", (ROOT / "README.md").read_text(), re.M | re.S).group(1)
         self.assertIn("learn", use, "learning from past sessions is a flow you'd ask for")
-        self.assertIn("Caps:", (ROOT / "SKILL.md").read_text(), "only the user writes how firm each number is (K6), so the agent must ask")
+        self.assertIn("Caps:", (ROOT / "SKILL.md").read_text(), "only the user writes how firm each number is (K5), so the agent must ask")
 
     def test_skill_names_every_bench_file_and_learn_subcommand(self):
         skill = (ROOT / "SKILL.md").read_text()

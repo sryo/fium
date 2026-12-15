@@ -1,4 +1,4 @@
-"""away: is the user away from this Mac? A check that takes the front runs only then (L3)."""
+"""away: is the user away from this Mac? A check that takes the front runs only then (L5)."""
 import re, subprocess, sys
 
 AWAY_S = 300

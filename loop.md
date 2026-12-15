@@ -32,7 +32,7 @@ The user's yes covers every run in the loop, so each run needn't state its cost 
 
 ## 5. Stop
 - 5 attempts in a row with no keep after the review `fium try` asks for at the first 5, the user's budget spent, if they set one, or a crash two fixes didn't cure.
-- Never inside the loop: write lessons, change `bench/judge`, refresh a baseline, push or merge.
+- Never inside the loop: write lessons, change `bench/judge`, refresh a baseline or merge. A loop never pushes (W5).
 
 ## 6. Report
 `fium try`'s list and the branch name. The keeps wait on `loop/<date>` for `fium done` against the base and the user's word (K3). Say it in plain words (W4).

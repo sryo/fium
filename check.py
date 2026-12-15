@@ -1,5 +1,5 @@
 """fium check: a project against the ✓ rules in RULES.md. Each finding cites a rule id."""
-import os, re, subprocess
+import functools, os, re, subprocess
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -47,6 +47,11 @@ def metrics_table(text):
     return "\n".join(lines[:start]), [l for l in lines[start:stop] if l.startswith("|")]
 
 
+def row_cells(line):
+    # A table row's cells; a cell may hold a pipe written \|, as in a shell command.
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
 def columns(head):
     # The Where and Run columns' indexes in a header's lowercased cells, by name, else by the template's position.
     def col(names, pos):
@@ -55,40 +60,85 @@ def columns(head):
     return col(WHERE_COLS, 2), col(RUN_COLS, 3)
 
 
-def check_goals(root):
-    p = root / "GOALS.md"
-    if not p.exists():
+def check_goals(root, parsed):
+    # parsed: GOALS.md's metrics_table, or None without a GOALS.md.
+    if parsed is None:
         return []
-    text = p.read_text()
     out = []
-    before, table = metrics_table(text)
+    before, table = parsed
     goals = set(re.findall(r"^(\d+)\. ", before, re.M))
+    if not goals:
+        out.append(finding("G2", "error", "GOALS.md", "no_goals: GOALS.md numbers no goals, so nothing is promised",
+                           "list them in priority order under its goals heading: 1. **Goal.** One or two sentences."))
+    if not table[2:]:
+        out.append(finding("G2", "error", "GOALS.md", "no_rows: the How we know table has no rows, so nothing is measured",
+                           "add one per goal after the goals: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
     if table:
-        covered = {c.split("|")[1].strip() for c in table}
-        for g in sorted(goals - covered):
-            out.append(finding("G2", "error", "GOALS.md", f"goal {g} has no row in the metrics table", "add: | {g} | metric | command or file |".replace("{g}", g)))
-        head = [c.strip().lower() for c in table[0].strip().strip("|").split("|")]
-        run = columns(head)[1]
+        rows = [row_cells(r) for r in table[2:]]
+        for g in sorted(goals - {c[0] for c in rows}):
+            out.append(finding("G2", "error", "GOALS.md", f"goal {g} has no row in the metrics table",
+                               f"add: | {g} | <what is counted> | <where it's measured> | `<the command that prints it>` |"))
+        run = columns([c.lower() for c in row_cells(table[0])])[1]
         if run is None:
             out.append(finding("G2", "warn", "GOALS.md", "the metrics table has no Run column, so fium done can't measure it",
                                "add | Run | to each row: `the command`, live: `a command on live state`, or by hand"))
-        for r in table[2:]:
-            cells = [c.strip() for c in r.strip().strip("|").split("|")]
+        for r, cells in zip(table[2:], rows):
             if len(cells) < 3 or not cells[1] or not cells[2]:
                 out.append(finding("G2", "error", "GOALS.md", f"metric row without a metric or a where: {r.strip()}",
                                    "name the command or file that measures it"))
             elif run is not None and not (cells[run] if len(cells) > run else ""):
                 out.append(finding("G2", "warn", "GOALS.md", f"row without a Run cell: {r.strip()}",
                                    "`the command`, live: `a command on live state`, or by hand"))
-        out += check_promises(root, table, run)
-    elif goals:
-        out.append(finding("G2", "error", "GOALS.md", "no metrics table after the goals",
-                           "add one: | Goal | Metric | Where | Run | (templates/GOALS.md)"))
+            elif run is not None and misspelt_kind(cells[run]):
+                out.append(finding("G2", "error", "GOALS.md", f"unknown_run_kind: fium done reads this Run cell as by hand: {cells[run]}",
+                                   "spell it `cmd`, live: `cmd`, costly: `cmd` or blocked: why, optionally after when <glob>:"))
+        out += check_promises(root, table, rows, run)
+    return out
+
+
+# A Run cell fium done measures, as done.py reads it; anything else is by hand.
+RUN_CELL = re.compile(r"(?:when\s+(.+?):\s+)?(?:(live|costly):\s*)?`(.+)`")
+
+
+def misspelt_kind(cell):
+    # A word and a colon before a command in backticks, or a known kind without them, reads as by hand: a typo
+    # (`lvie:`) would quietly stop measuring the row.
+    rest = re.sub(r"^when\s+.+?:\s+", "", cell)
+    m = re.match(r"([A-Za-z]+):\s*(`?)", rest)
+    return bool(m) and not RUN_CELL.fullmatch(cell) and m[1] != "blocked" and bool(m[2] or m[1].lower() in ("live", "costly"))
+
+
+TEMPLATES = Path(__file__).resolve().parent / "templates"
+# Template lines a project keeps as its own: headings, fences, the table's header, the Caps line, the goals' order.
+KEPT = re.compile(r"\s*$|#|```|\|[-| ]*$|\| Goal \||Caps:|When two goals conflict")
+
+
+def check_template_text(root):
+    # A line fium new copied and nobody rewrote is a promise still unwritten. A fresh fium new, with no commit yet, may
+    # still pass; once the project has a commit it's an error.
+    out = []
+    committed = None
+    for name in ("GOALS.md", "README.md"):
+        p, t = root / name, TEMPLATES / name
+        if not (p.is_file() and t.is_file()):
+            continue
+        lines = p.read_text().splitlines()
+        tmpl = [re.compile(re.escape(l).replace("NAME", r"\S+")) for l in t.read_text().splitlines() if not KEPT.match(l)]
+        left = [x for x in lines if any(rx.fullmatch(x) for rx in tmpl)]
+        if left:
+            if committed is None:
+                committed = not git(root, "rev-parse", "-q", "--verify", "HEAD").returncode
+            out.append(finding("F1", "error" if committed else "warn", name,
+                               "unfilled_template: still the template's: " + ", ".join(repr(l[:40]) for l in left),
+                               "replace each with this project's own words, or cut it"))
     return out
 
 
 USAGE = re.compile(r"^(#{2,3}) (?:use|usage|uso|using|how to use|commands|comandos)\b.*$", re.I | re.M)
 TEST_RUN = re.compile(r"unittest|pytest|node --test|npm (?:run )?test|go test|cargo test|make test|bun test|vitest|jest")
+
+
+SUBCOMMAND = re.compile(r"""(?:add_parser|\.command)\(\s*["']([\w-]+)["']""")
 
 
 def shebang(p):
@@ -98,25 +148,13 @@ def shebang(p):
 
 
 def cli_entries(root):
-    # Subcommands a CLI at the repo's root lists in its --help. Only a script that parses arguments is asked: running
-    # one that ignores --help would do whatever it does.
+    # Subcommands a CLI at the repo's root declares, read from its source (argparse's add_parser, commander's command):
+    # running another repo's script, even with --help, could do whatever it does.
     out = set()
     for p in sorted(root.iterdir()):
-        if not (p.is_file() and os.access(p, os.X_OK)) or p.suffix not in ("", ".py", ".js", ".mjs"):
+        if not (p.is_file() and os.access(p, os.X_OK)) or p.suffix not in ("", ".py", ".js", ".mjs") or not shebang(p):
             continue
-        if not shebang(p):
-            continue
-        text = p.read_text(errors="ignore")
-        if not re.search(r"argparse|add_parser|commander|yargs|\bclick\b|--help", text):
-            continue
-        try:
-            # A Python CLI would leave __pycache__ in the repo; a check never writes there.
-            r = subprocess.run([str(p), "--help"], cwd=root, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
-                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        subs = re.search(r"\{([\w-]+(?:,[\w-]+)+)\}", r.stdout)
-        out |= {f"{p.name} {s}" for s in subs[1].split(",")} if subs else set()
+        out |= {f"{p.name} {s}" for s in SUBCOMMAND.findall(p.read_text(errors="ignore"))}
     return out
 
 
@@ -137,23 +175,31 @@ def readme_entries(root):
     return out
 
 
-def check_promises(root, table, run):
+def check_promises(root, table, rows, run):
     # G2: each entry point the repo promises runs in a Run cell, or in a test a Run cell runs, or a row names it and
     # says blocked: and why. A mention elsewhere in a row measures nothing.
     entries = cli_entries(root) | readme_entries(root)
     if not entries or run is None:
         return []
-    cells = [[c.strip() for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] for r in table[2:]]
-    runs = [c[run] if len(c) > run else "" for c in cells]
+    runs = [c[run] if len(c) > run else "" for c in rows]
     text = "\n".join(runs + [r for r, x in zip(table[2:], runs) if x.lower().startswith("blocked:")]).lower()
-    tests = ""
+    tests = []
     if TEST_RUN.search("\n".join(runs)):
-        tests = "".join(t for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if {"test", "tests"} & set(Path(n).parts) or "test" in Path(n).name)
-    missing = sorted(e for e in entries if e.lower() not in text and not (
-        " " in e and re.search(rf"""["']{re.escape(e.split()[1])}["']|\b{re.escape(e)}\b""", tests)))
+        tests = [l for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if is_test(n) for l in t.splitlines()]
+
+    def invoked(e):
+        # A test runs a subcommand when it spells the command out ("demo stop"), passes the word as an argument after the
+        # CLI's name ([DEMO, "stop"]), or opens a helper's call with it (run("stop")). The word alone, as in
+        # assertIn("stop", out) or opts.get("stop"), runs nothing.
+        cli, _, word = e.partition(" ")
+        q = rf"""["']{re.escape(word)}["']\s*[,\])]"""
+        arg = re.compile(rf"(?<![a-z0-9]){re.escape(cli)}(?![a-z0-9]).*[\[(,]\s*{q}", re.I)
+        helper = re.compile(rf"(?<![\w.])(?!assert|expect)[a-z_]\w*\(\s*{q}", re.I)
+        return word and any(re.search(rf"\b{re.escape(e)}\b", l) or arg.search(l) or helper.search(l) for l in tests)
+    missing = sorted(e for e in entries if e.lower() not in text and not invoked(e))
     if not missing:
         return []
-    return [finding("G2", "warn", "GOALS.md", "promised but measured nowhere: " + ", ".join(f"`{e}`" for e in missing),
+    return [finding("G2", "error", "GOALS.md", "unmeasured: promised but measured nowhere: " + ", ".join(f"`{e}`" for e in missing),
                     "add a How we know row whose Run cell runs it (or runs the tests that do), or a row naming it with Run "
                     "`blocked: <why it can't be measured yet>`")]
 
@@ -188,12 +234,11 @@ def check_readme(root):
     return out
 
 
-def check_agent_docs(root):
+def check_agent_docs(root, parsed):
     out = []
     agents = root / "AGENTS.md"
     # A project with goals tells its agents how a change is judged done, so no session falls back on an older way.
-    goals = root / "GOALS.md"
-    if agents.is_file() and goals.is_file() and metrics_table(goals.read_text())[1]:
+    if agents.is_file() and parsed and parsed[1]:
         text = agents.read_text()
         old = sorted({w for t in re.findall(r"fium compare[^\n]*?(--since|--price)|(--house)\b|^(Price:)", text, re.M) for w in t if w})
         if old:
@@ -205,13 +250,23 @@ def check_agent_docs(root):
     return out
 
 
+def is_test(name):
+    # A test file: under test/ or tests/, or named for one.
+    return bool({"test", "tests"} & set(Path(name).parts)) or "test" in Path(name).name
+
+
+@functools.lru_cache(maxsize=None)
+def listing(root):
+    # The repo's files, relative to root, read once per root: what git tracks or would, else every file.
+    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
+    return tuple(ls.stdout.splitlines() if not ls.returncode else (str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts))
+
+
 def code_files(root, skip=None):
     # The repo's own code, tests, docs and vendored code left out unless skip says otherwise; a file with no extension
     # counts when it has a shebang.
     skip = SKIP_DIRS if skip is None else skip
-    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
-    names = ls.stdout.splitlines() if not ls.returncode else [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
-    for n in names:
+    for n in listing(root):
         p = root / n
         if Path(n).suffix in CODE_EXT and not skip & set(Path(n).parts) and p.is_file() and not p.is_symlink() and (Path(n).suffix or shebang(p)):
             yield n, p.read_text(errors="ignore")
@@ -317,7 +372,7 @@ def check_tested_fixes(root, n=20):
         head, *files = [l for l in entry.splitlines() if l]
         if not re.search(r"\bfix(e[sd])?\b", head, re.I):
             continue
-        tested = any({"test", "tests"} & set(Path(f).parts) or "test" in Path(f).name for f in files)
+        tested = any(map(is_test, files))
         code = any(Path(f).suffix in CODE_EXT and not SKIP_DIRS & set(Path(f).parts) for f in files)
         if code and not tested:
             out.append(finding("W2", "warn", "git log", f"{head}: no test changed",
@@ -338,9 +393,7 @@ PLAYS = {".sh": re.compile(r"^\s*" + PLAY, re.M), "": re.compile(r"""\b(?:exec\w
 
 def check_quiet(root):
     # L5: a test or bench is never heard. A browser it drives starts with its pages' sounds silenced; it plays nothing itself.
-    ls = git(root, "ls-files", "--cached", "--others", "--exclude-standard")
-    listed = map(root.joinpath, ls.stdout.splitlines()) if ls.returncode == 0 else (f for f in root.rglob("*") if ".git" not in f.parts)
-    files = [f for f in listed if f.suffix in CODE_EXT | {".html"} and f.is_file() and f.stat().st_size < 500_000
+    files = [f for f in map(root.joinpath, listing(root)) if f.suffix in CODE_EXT | {".html"} and f.is_file() and f.stat().st_size < 500_000
              and not ({"node_modules", "dist", "build", ".build", "vendor"} & set(f.relative_to(root).parts))]
     checks = lambda f: {"test", "tests", "bench"} & set(f.relative_to(root).parts)
     page = "\n".join(f.read_text(errors="ignore") for f in files if not checks(f))
@@ -349,7 +402,7 @@ def check_quiet(root):
     own = root / "bench" / "checks"
     for line in own.read_text().splitlines() if own.is_file() else []:
         if re.match(r"\s*(npm (run )?test|pytest|python3? -m (unittest|pytest)|node --test|make test)\b", line):
-            out.append(finding("L5", "warn", "bench/checks", f"{line.strip()} runs on every fium check --all, whatever changed",
+            out.append(finding("L5", "warn", "bench/checks", f"{line.strip()} runs on every fium check, whatever changed",
                                f"when <the globs it tests>: {line.strip()}"))
     for f in filter(checks, files):
         text, rel = f.read_text(errors="ignore"), str(f.relative_to(root))
@@ -365,5 +418,8 @@ def check_quiet(root):
 
 def check(root):
     root = Path(root).resolve()
-    return check_files(root) + check_goals(root) + check_readme(root) + check_agent_docs(root) + check_tested_fixes(root) + check_quiet(root) + check_errors(root)
+    goals = root / "GOALS.md"
+    parsed = metrics_table(goals.read_text()) if goals.is_file() else None
+    return (check_files(root) + check_template_text(root) + check_goals(root, parsed) + check_readme(root) + check_agent_docs(root, parsed)
+            + check_tested_fixes(root) + check_quiet(root) + check_errors(root))
 
