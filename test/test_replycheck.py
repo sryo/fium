@@ -58,6 +58,52 @@ def res(i, out):
     return entry("user", {"type": "tool_result", "tool_use_id": i, "content": out})
 
 
+def at(minute):
+    return "2026-12-15T10:%02d:00.000Z" % minute
+
+
+def timed(line, minute, cwd=None):
+    row = json.loads(line)
+    row["timestamp"] = at(minute)
+    if cwd:
+        row["cwd"] = cwd
+    return json.dumps(row)
+
+
+def saved_at(minute, code=3, said=("loc got worse past its margin. Simplify it, or the user lets it pass.",)):
+    return {"code": code, "said": list(said), "at": "2026-12-15T10:%02d:30+00:00" % minute, "unmet": [], "base": "b"}
+
+
+class SavedVerdict(unittest.TestCase):
+    # A landing is judged on the verdict fium done saved for its checkout, never on what the agent piped out of it.
+    @staticmethod
+    def turn(self=None, out="46:loc_propias", cmd="git push", cwd="/r"):
+        return [timed(entry("user", text("ship it")), 0), timed(use("d", "fium done | grep -n loc"), 1, cwd), timed(res("d", out), 1),
+                timed(use("p", cmd), 2, cwd), timed(res("p", ""), 2)]
+
+    def test_a_landing_on_a_not_done_verdict_quotes_the_saved_lines(self):
+        said = landed_unheard(self.turn(), lambda repo: saved_at(1))
+        self.assertEqual(said, "loc got worse past its margin. Simplify it, or the user lets it pass.")
+
+    def test_a_verdict_from_before_the_user_spoke_or_after_the_landing_or_that_passes_lets_it_land(self):
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: {**saved_at(0), "at": "2026-12-15T09:59:00+00:00"}), "the user spoke after it")
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: saved_at(3)), "saved after the landing")
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: saved_at(1, code=0)))
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: saved_at(1, code=None)), "fium done --start saves no verdict")
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: None))
+
+    def test_the_repo_is_where_the_landing_runs(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            for d in ("a/.git", "b/.git", "a/sub"):
+                os.makedirs(os.path.join(t, d))
+            for cmd, want in (("git push", "a"), ("cd ../b && git push", "b"), ("git -C %s/b push" % t, "b"),
+                              ("cd sub; git push", "a"), ("cd /nowhere && cd %s/b && git merge -q x" % t, "b")):
+                asked = []
+                landed_unheard(self.turn(cmd=cmd, cwd=os.path.join(t, "a")), lambda repo: asked.append(str(repo)))
+                self.assertEqual(asked, [os.path.join(t, want)], cmd)
+
+
 NOT_DONE = "bundle_kb, loc got worse past its margin. Simplify it, or the user lets it pass."
 
 
@@ -94,24 +140,10 @@ class Landing(unittest.TestCase):
         only = [use("d", "fium done"), res("d", NOT_DONE), entry("user", text(note)), use("p", "git push"), res("p", "")]
         self.assertIn("got worse", landed_unheard(only), "a reminder alone isn't the user")
 
-    def test_a_run_whose_output_went_elsewhere_is_read_from_its_saved_verdict(self):
-        hid = [use("d", "fium done > /tmp/done.log 2>&1 &"), res("d", ""), use("p", "git push"), res("p", "")]
-        self.assertIn("Not done: npm run e2e broke", landed_unheard(hid, lambda: {"code": 1, "said": ["Not done: npm run e2e broke."]}))
-        self.assertIsNone(landed_unheard(hid, lambda: {"code": 0, "said": []}))
-        self.assertIsNone(landed_unheard(hid, lambda: None))
-        said_yes = hid[:2] + [entry("user", text("yes, push it"))] + hid[2:]
-        self.assertIsNone(landed_unheard(said_yes, lambda: {"code": 3, "said": ["loc got worse past its margin."]}),
-                          "the user speaking after a hidden verdict lets it land")
-
     def test_words_inside_a_heredoc_or_quotes_are_not_commands(self):
-        writes = [use("d", "python3 - <<'EOF'\nrun('fium done')\nEOF"), res("d", "OK"),
+        writes = [use("d", "python3 - <<'EOF'\nrun('fium done')\nEOF"), res("d", NOT_DONE),
                   use("p", "cat > t.py <<'EOF'\nuse('p', \"git push -q\")\nEOF\necho 'git merge x'"), res("p", "")]
-        self.assertIsNone(landed_unheard(writes, lambda: {"code": 3, "said": ["got worse past its margin"]}))
-
-    def test_a_verdict_saved_after_the_landing_is_not_what_it_landed_on(self):
-        hid = [use("d", "fium done > /tmp/l 2>&1"), res("d", ""), use("p", "git push"), res("p", "")]
-        later = {"code": 3, "said": ["got worse past its margin"], "at": "2999-01-01T00:00:00+00:00"}
-        self.assertIsNone(landed_unheard(hid, lambda: later))
+        self.assertIsNone(landed_unheard(writes))
 
     def test_a_commit_or_merging_the_base_in_is_not_landing(self):
         for cmd in ("git commit -qam fix", "git merge -q origin/main", "git -C x merge --ff-only main"):
@@ -134,28 +166,29 @@ class Landing(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         with tempfile.NamedTemporaryFile("w") as f:
-            hook = {"transcript_path": f.name, "last_assistant_message": "ok"}
-            self.assertIsNone(verdict(hook, IDS, lambda: []))
-            f.write(entry("user", text("go")) + "\r\n" + use("d", "fium done") + "\n")
-            f.write(res("d", NOT_DONE) + "\n" + use("p", "git push") + "\n" + res("p", "") + "\n")
+            hook = {"transcript_path": f.name, "last_assistant_message": "ok", "cwd": "/r"}
+            saved = lambda repo: saved_at(1)
+            self.assertIsNone(verdict(hook, IDS, lambda: [], saved))
+            f.write(timed(entry("user", text("go")), 0) + "\r\n" + timed(use("d", "fium done"), 1) + "\n")
+            f.write(timed(res("d", "46:loc"), 1) + "\n" + timed(use("p", "git push"), 2) + "\n" + timed(res("p", ""), 2) + "\n")
             f.flush()
             with patch.object(Path, "read_text", side_effect=AssertionError("read entire file")):
-                self.assertIn("got worse", verdict(hook, IDS)["reason"])
+                self.assertIn("got worse", verdict(hook, IDS, lambda: [], saved)["reason"])
                 del hook["last_assistant_message"]
-                f.write(entry("user", text("next")) + "\n" + entry("assistant", text("rule W4")))
+                f.write(timed(entry("user", text("next")), 3) + "\n" + entry("assistant", text("rule W4")))
                 f.flush()
-                self.assertIn("W4", verdict(hook, IDS, lambda: [])["reason"])
+                self.assertIn("W4", verdict(hook, IDS, lambda: [], saved)["reason"])
 
-    def test_the_hook_blocks_once_with_what_fium_done_said(self):
+    def test_the_hook_blocks_once_with_what_fium_done_saved(self):
         f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
-        f.write("\n".join([entry("user", text("go")), use("d", "fium done"), res("d", NOT_DONE), use("c", "git push"),
-                           res("c", ""), entry("assistant", text("All set."))]))
+        f.write("\n".join(SavedVerdict.turn(None) + [entry("assistant", text("All set."))]))
         f.close()
-        v = verdict({"transcript_path": f.name, "last_assistant_message": "All set."}, IDS)
+        v = verdict({"transcript_path": f.name, "last_assistant_message": "All set.", "cwd": "/r"}, IDS, lambda: [], lambda repo: saved_at(1))
         os.unlink(f.name)
         self.assertEqual(v["decision"], "block")
         self.assertIn("isn't done", v["reason"])
         self.assertIn("got worse past its margin", v["reason"])
+        self.assertNotIn("46:loc_propias", v["reason"], "the agent's filtered output is never quoted")
 
 if __name__ == "__main__":
     unittest.main()
@@ -173,3 +206,29 @@ class Cli(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             self.assertEqual(json.loads(r.stdout)["decision"], "block")
             self.assertEqual(run({"last_assistant_message": "All set.", "cwd": t}).stdout, "")
+
+    def test_fium_replycheck_reads_the_verdict_fium_done_saved_for_the_checkout(self):
+        import datetime, subprocess, sys
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            repo, wt = os.path.join(t, "shop"), os.path.join(t, "shop-wt")
+            env = {**os.environ, "FIUM_HOME": os.path.join(t, "home")}
+            git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, env=env, check=True)
+            git("init", "-q", "-b", "main", repo)
+            git("-C", repo, "commit", "-q", "--allow-empty", "-m", "x")
+            git("-C", repo, "worktree", "add", "-q", "-b", "fix", wt)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            stamp = lambda line, mins: json.dumps({**json.loads(line), "timestamp": (now + datetime.timedelta(minutes=mins)).isoformat()})
+            for checkout in (repo, wt):
+                with self.subTest(checkout=checkout):
+                    subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); from pathlib import Path; import done; "
+                                    "done.save_verdict(Path(%r), 3, ['Not done: e2e broke or crossed a limit. Fix it.'])" % (str(root), checkout)],
+                                   env=env, check=True, cwd=checkout)
+                    lines = [stamp(entry("user", text("ship it")), -5), stamp(use("p", "git push"), 1), stamp(res("p", ""), 1)]
+                    f = Path(t, "s.jsonl")
+                    f.write_text("\n".join(lines) + "\n")
+                    r = subprocess.run([sys.executable, str(root / "fium"), "replycheck"], input=json.dumps(
+                        {"transcript_path": str(f), "cwd": checkout, "last_assistant_message": "Pushed."}), capture_output=True, text=True, env=env, cwd=checkout)
+                    self.assertIn("e2e broke", json.loads(r.stdout or "{}").get("reason", ""), r.stderr)

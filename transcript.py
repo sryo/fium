@@ -1,6 +1,7 @@
 """Reading a Claude Code session transcript: who spoke, what ran and what landed. Shared by replycheck (the turn-end hook),
 learn and bench/hook.py, and kept small: the hook imports it at every turn end."""
-import datetime, json, mmap, re
+import datetime, json, mmap, os, re
+from pathlib import Path
 
 # fium done's word that a change isn't done yet, and the calls that land one anyway.
 NOT_DONE = re.compile(r"^(Not done|Not measured yet|Couldn't measure|Not checked by hand|Dropped from How we know)|got worse past its margin|"
@@ -100,3 +101,51 @@ def recent_entries(lines):
         if not pending and by_user(row, m, texts):
             break
     return reversed(tail)
+
+
+def top(folder):
+    # The checkout a folder is in: the nearest one up that holds .git, else the folder itself.
+    p = Path(folder).expanduser().resolve()
+    return next((q for q in (p, *p.parents) if (q / ".git").exists()), p)
+
+
+def where(cmd, cwd):
+    # The folder a landing runs in: the session's, moved by each cd before it and by its git -C.
+    d = cwd
+    for part in re.split(r"&&|\|\||[;|\n]", shell(cmd)):
+        if m := re.match(r"\s*cd\s+([^\s']+)", part):
+            d = os.path.join(d, os.path.expanduser(m[1]))
+        if LANDS.search(part):
+            m = re.search(r"\bgit\s+(?:-c\s+\S+\s+)*-C\s+([^\s']+)", part)
+            return os.path.join(d, os.path.expanduser(m[1])) if m else d
+    return d
+
+
+def unheard(entries, saved=None, cwd="."):
+    """Each landing made while fium done's verdict on its checkout said it isn't done and the user hadn't spoken since it
+    was saved: (row, what landed, the verdict). saved(checkout) is the verdict fium done saved for it; without one, the
+    verdicts are read from fium done's output in the transcript, as sessions from before verdicts were saved ran."""
+    uses, shown, spoke = {}, None, None
+    for row, m, blocks, texts in entries:
+        ts = parse_ts(row.get("timestamp"))
+        if by_user(row, m, texts):
+            shown, spoke = None, ts or True
+        for b in blocks:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use" and b.get("name") == "Bash":
+                uses[b.get("id")] = ((b.get("input") or {}).get("command", ""), row.get("cwd") or cwd)
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in uses:
+                (cmd, here), out = uses.pop(b["tool_use_id"]), b.get("content")
+                out = out if isinstance(out, str) else " ".join(x.get("text", "") for x in out or [] if isinstance(x, dict))
+                if saved is None and runs_done(cmd):
+                    said = [l.strip() for l in out.splitlines() if NOT_DONE.search(l)]
+                    shown = None if "it can merge" in out else {"code": 1, "said": said, "at": row.get("timestamp"), "call": cmd} if said else shown
+                what = landing(cmd)
+                if not what:
+                    continue
+                v = shown if saved is None else saved(top(where(cmd, here)))
+                # A saved verdict counts only when it was saved before this landing and after the user last spoke.
+                at, when = parse_ts((v or {}).get("at")), ts or datetime.datetime.now(datetime.timezone.utc)
+                if v and v.get("code") and (saved is None or at and at <= when and spoke is not True and (not spoke or at > spoke)):
+                    yield row, what, v

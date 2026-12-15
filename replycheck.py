@@ -1,9 +1,9 @@
 """replycheck: a turn-end hook that sends back a reply carrying a rule's id, a goal's number or a cap's level (W4), or one
 that landed a change while fium done's last word on it was that it isn't done (W3, K3)."""
-import datetime, json, re, sys
+import json, re, sys
 from pathlib import Path
 
-from transcript import NOT_DONE, by_user, landing, parse_ts, recent_entries, runs_done
+from transcript import NOT_DONE, by_user, recent_entries, top, unheard
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
@@ -31,60 +31,42 @@ def turn_text(lines):
     return "\n".join(out)
 
 
-def saved_for(cwd):
-    # The verdict fium done saved for the checkout the session works in.
-    from check import git
+def saved_for(checkout):
+    # The verdict fium done saved for a checkout.
     from done import saved_verdict
-    top = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
-    return saved_verdict(Path(top)) if top else None
+    return saved_verdict(checkout)
 
 
-def landed_unheard(lines, saved=lambda: None):
-    # fium done's not-done lines when a push or merge followed them with neither its "can merge" nor the user in between.
-    # A run whose output the agent never saw (sent to a file, filtered to nothing) is read from its saved verdict.
-    uses, unheard, hit, blind = {}, None, None, False
-    for row, m, blocks, texts in recent_entries(lines):
-        if by_user(row, m, texts):
-            unheard, hit, blind = None, None, False
-        for b in blocks:
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "tool_use" and b.get("name") == "Bash":
-                uses[b.get("id")] = (b.get("input") or {}).get("command", "")
-            elif b.get("type") == "tool_result" and b.get("tool_use_id") in uses:
-                cmd, out = uses.pop(b["tool_use_id"]), b.get("content")
-                out = out if isinstance(out, str) else " ".join(x.get("text", "") for x in out or [] if isinstance(x, dict))
-                if runs_done(cmd):
-                    said = [l.strip() for l in out.splitlines() if NOT_DONE.search(l)]
-                    blind = "it can merge" not in out and not said
-                    unheard = None if "it can merge" in out else " ".join(said[:3]) or unheard
-                if landing(cmd) and blind and not unheard:
-                    # Only a verdict saved before this landing is the one it landed on.
-                    v, when = saved(), parse_ts(row.get("timestamp")) or datetime.datetime.now(datetime.timezone.utc)
-                    v = v if v and (parse_ts(v.get("at")) or when) <= when else None
-                    unheard, blind = (" ".join(v["said"][-3:]) if v and v.get("code") else None), False
-                if unheard and landing(cmd):
-                    hit = unheard
-    return hit
+def landed_unheard(lines, saved=None, cwd="."):
+    # What fium done said when the last landing of this turn went in while it wasn't done; see transcript.unheard.
+    hit = None
+    for _, _, v in unheard(recent_entries(lines), saved, cwd):
+        hit = v
+    return hit and quoted(hit)
+
+
+def quoted(v):
+    # The saved verdict's own lines that say what holds the change, else its last ones.
+    return " ".join([l for l in v.get("said") or [] if NOT_DONE.search(l)][:3] or (v.get("said") or [])[-3:])
 
 
 def open_items(cwd):
     # The results this checkout's change agreed to reach (fium done --start --expect) and hasn't yet, while it's the same change.
     from check import base_branch, git
-    v = saved_for(cwd)
+    v = saved_for(top(cwd or "."))
     if not v or not v.get("unmet"):
         return []
-    top = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
-    return v["unmet"] if git(top, "merge-base", base_branch(top), "HEAD").stdout.strip() == v.get("base") else []
+    here = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
+    return v["unmet"] if git(here, "merge-base", base_branch(here), "HEAD").stdout.strip() == v.get("base") else []
 
 
-def verdict(hook, ids, left=None):
+def verdict(hook, ids, left=None, saved=None):
     # stop_hook_active: this turn end follows a reply the hook already sent back; once is enough.
     if hook.get("stop_hook_active"):
         return None
     path = Path(hook.get("transcript_path", ""))
     try:
-        landed = landed_unheard(path, lambda: saved_for(hook.get("cwd")))
+        landed = landed_unheard(path, saved or saved_for, hook.get("cwd") or ".")
     except OSError:
         landed = None
     if landed:
