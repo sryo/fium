@@ -163,11 +163,17 @@ def unheard(entries, saved=None, cwd="."):
                     shown = None if "it can merge" in out else {"code": 1, "said": said, "at": row.get("timestamp"), "call": cmd} if said else shown
                 if not what:
                     continue
-                v = shown if saved is None else saved(top(where(cmd, here) if cmd else here))
-                # A saved verdict counts only when it was saved before this landing and after the user last spoke.
-                at, when = parse_ts((v or {}).get("at")), ts or datetime.datetime.now(datetime.timezone.utc)
-                if v and v.get("code") and (saved is None or at and at <= when and spoke is not True and (not spoke or at > spoke)):
+                when = ts or datetime.datetime.now(datetime.timezone.utc)
+                v = shown if saved is None else landed_on(saved(top(where(cmd, here) if cmd else here)), when)
+                # A saved verdict counts only when the user hasn't spoken since it was saved.
+                at = parse_ts((v or {}).get("at"))
+                if v and v.get("code") and (saved is None or spoke is not True and (not spoke or at > spoke)):
                     yield row, what, v
+
+
+def landed_on(v, when):
+    # The verdict a checkout had when a landing went in: the saved one, else the newest it keeps in past saved before then.
+    return next((x for x in [v, *(v.get("past") or [])] if parse_ts(x.get("at")) and parse_ts(x["at"]) <= when), None) if v else None
 
 
 def waiting(entries):

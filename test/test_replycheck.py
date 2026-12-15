@@ -114,6 +114,12 @@ class SavedVerdict(unittest.TestCase):
         self.assertIsNone(landed_unheard(self.turn(), lambda repo: saved_at(1, code=None)), "fium done --start saves no verdict")
         self.assertIsNone(landed_unheard(self.turn(), lambda repo: None))
 
+    def test_a_rerun_after_the_landing_still_shows_the_verdict_it_landed_on(self):
+        # fium done keeps a checkout's earlier verdicts under past, newest first.
+        rerun = {**saved_at(3), "past": [saved_at(1)]}
+        self.assertIn("got worse", landed_unheard(self.turn(), lambda repo: rerun))
+        self.assertIsNone(landed_unheard(self.turn(), lambda repo: {**saved_at(3), "past": [saved_at(1, code=0)]}), "it could merge then")
+
     def test_the_repo_is_where_the_landing_runs(self):
         with tempfile.TemporaryDirectory() as t:
             t = os.path.realpath(t)
