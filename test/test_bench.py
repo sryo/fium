@@ -59,6 +59,12 @@ class Bench(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("is not a commit", r.stderr)
 
+    def test_paired_names_the_commit_it_measures_against(self):
+        self.assertFalse((ROOT / "bench" / "baseline.json").exists(), "fium done measures the base; no kept baseline")
+        r = subprocess.run([sys.executable, str(BENCH), "--paired"], capture_output=True, text=True, cwd=ROOT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("REV", r.stderr)
+
     def test_a_checked_rule_without_a_test_is_counted(self):
         sys.path.insert(0, str(ROOT / "bench"))
         from run import untested_checks
