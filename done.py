@@ -300,6 +300,34 @@ def short(cmd):
     return cmd if len(cmd) <= 60 else cmd[:57] + "..."
 
 
+def started_file(repo):
+    return runs_dir(repo) / "started.json"
+
+
+def change_base(repo, branch):
+    # Where this change started. On the base branch itself, merge-base is HEAD, so a commit would drop the contract, the
+    # by-hand notes and the live befores kept for the old one: the base --start saw holds while it's an ancestor of HEAD,
+    # until a verdict says the change can merge.
+    mb = git(repo, "merge-base", branch, "HEAD").stdout.strip()
+    f = started_file(repo)
+    pin = (json.loads(f.read_text()) if f.exists() else {}).get(str(repo))
+    head = git(repo, "rev-parse", "HEAD").stdout.strip()
+    if pin and mb == head and not git(repo, "merge-base", "--is-ancestor", pin, "HEAD").returncode:
+        return pin
+    return mb
+
+
+def pin_base(repo, sha):
+    f = started_file(repo)
+    have = json.loads(f.read_text()) if f.exists() else {}
+    if sha:
+        have[str(repo)] = sha
+    else:
+        have.pop(str(repo), None)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(have))
+
+
 def done_main(a):
     global TIMEOUT
     TIMEOUT = a.timeout
@@ -307,9 +335,10 @@ def done_main(a):
     branch = base_branch(repo, a.base)
     if a.start and a.skip_live:
         sys.exit("bad_args: --start measures live rows; run done --skip-live without --start")
+    sha = change_base(repo, branch)
     if a.start:
-        sys.exit(start(repo, git(repo, "merge-base", branch, "HEAD").stdout.strip(), a.expect or ()))
-    sha = git(repo, "merge-base", branch, "HEAD").stdout.strip()
+        pin_base(repo, sha)
+        sys.exit(start(repo, sha, a.expect or ()))
     if a.by_hand:
         look(repo, sha, a.by_hand)
     if a.accept:
@@ -326,6 +355,7 @@ def done_main(a):
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
     if code:
         sys.exit(code)
+    pin_base(repo, None)
     a.json or print("Nothing got worse past its cap and nothing broke: it can merge.")
 
 

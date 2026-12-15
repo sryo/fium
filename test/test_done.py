@@ -56,6 +56,9 @@ class Done(unittest.TestCase):
         # What the user wrote on the base branch, like a Caps line: a change is held to it, not to its own (K5).
         self.write(**files)
         self.git("commit", "-qm", "base", "--", *files)
+        # It lands before the change starts: a base an earlier --start kept is no longer where it starts.
+        sys.path.insert(0, str(FIUM.parent)); from done import pin_base
+        pin_base(self.d.resolve(), None)
 
     def write(self, **files):
         for name, text in files.items():
@@ -535,6 +538,20 @@ json.dump(run, open("run.json", "w"))
         code, out = self.done("--costly")
         self.assertEqual(code, 3, out)
         self.assertIn("export is blocked: later", out, "a new reason is the user's to OK too")
+
+    def test_k3_a_commit_on_main_is_judged_against_where_the_change_started(self):
+        self.bare("--start", "--expect", "ok written", "test -f ok.txt")
+        self.write(**{"m.py": "print(7)", "ok.txt": "x"})
+        self.git("add", "."); self.git("commit", "-qm", "work on main")
+        code, out = self.done("--costly")
+        self.assertIn("met  ok written", out, "the contract is still this change's")
+        self.assertIn("answer time: 5 -> 7", out, "held to where it started, not to the commit it just made")
+        self.assertEqual(code, 3, out)
+        self.write(**{"m.py": "print(5)"}); self.git("commit", "-qam", "back")
+        self.assertEqual(self.done("--costly")[0], 0)
+        self.write(**{"m.py": "print(6)"}); self.git("commit", "-qam", "next change")
+        out = self.done("--costly")[1]
+        self.assertNotIn("5 -> 6", out, "once it could merge, the next change starts where that one ended")
 
     def test_w2_a_test_red_because_its_code_is_missing_counts_as_red(self):
         self.write(**{"t_new.py": "import parser_not_written_yet\n"})
