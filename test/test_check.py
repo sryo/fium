@@ -207,6 +207,14 @@ Cosas.
             if bad:
                 self.assertEqual(hits[0]["level"], "error")
 
+    def test_following_the_fix_for_a_goal_without_a_row_leaves_no_finding(self):
+        make(self.root, **{"GOALS.md": GOALS.replace("1. **Fast.**", "1. **Fast.**\n2. **Small.**")})
+        fix = next(x["fix"] for x in check(self.root)[1] if "goal 2" in x["msg"])
+        row = fix.removeprefix("add: ")
+        (self.root / "GOALS.md").write_text(GOALS.replace("1. **Fast.**", "1. **Fast.**\n2. **Small.**")
+                                            .replace("`make bench` |\n", "`make bench` |\n" + row + "\n"))
+        self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], row)
+
     def test_agents_says_to_judge_a_change_with_fium_done(self):
         make(self.root)
         plain = AGENTS.replace("A change is done when `fium done` says so.\n", "")

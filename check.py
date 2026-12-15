@@ -77,7 +77,7 @@ def check_goals(root):
     if table:
         covered = {c.split("|")[1].strip() for c in table}
         for g in sorted(goals - covered):
-            out.append(finding("G2", "error", "GOALS.md", f"goal {g} has no row in the metrics table", "add: | {g} | metric | command or file |".replace("{g}", g)))
+            out.append(finding("G2", "error", "GOALS.md", f"goal {g} has no row in the metrics table", f"add: | {g} | <what is counted> | <where it's measured> | `<the command that prints it>` |"))
         head = [c.strip().lower() for c in table[0].strip().strip("|").split("|")]
         run = columns(head)[1]
         if run is None:
