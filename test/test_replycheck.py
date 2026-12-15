@@ -141,6 +141,23 @@ class SavedVerdict(unittest.TestCase):
         self.assertIsNone(landed_unheard(SavedVerdict.turn() + tail, lambda repo: saved_at(1)), "the user spoke after the landing")
         self.assertIsNone(landed_unheard(SavedVerdict.turn(out=NOT_DONE) + tail), "replayed from the output too")
 
+    def test_a_fium_done_the_harness_moved_to_the_background_holds_the_check_too(self):
+        turn = [timed(entry("user", text("ship it")), 0), timed(use("bg", "fium done"), 1),
+                timed(res("bg", "Command did not complete within its 120s timeout and was moved to the background (ID: b2)."), 3),
+                timed(use("p", "git push"), 4), timed(res("p", ""), 4)]
+        self.assertIsNone(landed_unheard(turn, lambda repo: saved_at(1)))
+        told = {"type": "attachment", "timestamp": at(5), "attachment": {"type": "queued_command", "prompt":
+                "<task-notification>\n<task-id>b2</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n</task-notification>"}}
+        self.assertIn("got worse", landed_unheard(turn + [json.dumps(told)], lambda repo: saved_at(1)))
+
+    def test_an_open_contract_waits_for_a_fium_done_running_in_the_background(self):
+        f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        f.write("\n".join([entry("user", text("go")), entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {}}), res("e", "ok"),
+                           use("bg", "fium done"), res("bg", "Command was moved to the background (ID: b3) after running for 180s.")]) + "\n")
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        self.assertIsNone(verdict({"transcript_path": f.name, "cwd": ROOT, "last_assistant_message": "Waiting on fium done."}, IDS, lambda: ["e2e passes"]))
+
     def test_the_same_saved_verdict_is_sent_back_once(self):
         with tempfile.TemporaryDirectory() as t:
             f = os.path.join(t, "s.jsonl")

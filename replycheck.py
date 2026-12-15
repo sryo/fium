@@ -118,7 +118,9 @@ def verdict(hook, ids, left=None, saved=None):
         entries = list(recent_entries(path)) if path.is_file() else []
     except OSError:
         entries = []
-    landed = landed_unheard(entries, saved or saved_for, cwd) if entries else None
+    # A fium done still running in the background has the last word on both a landing and the contract.
+    pending = waiting(entries)
+    landed = landed_unheard(entries, saved or saved_for, cwd) if entries and not pending else None
     if landed:
         return {"decision": "block", "reason": "This change went in while fium done's last word on it (saved %s) was that it isn't done: %s "
                 "Tell the user plainly that it isn't done and what is left, then fix it and run fium done again, or ask them whether "
@@ -129,7 +131,7 @@ def verdict(hook, ids, left=None, saved=None):
             return None
         text = turn_text(entries)
     # A turn that worked on the change ends only when the contract is met or the agent asks what only the user can answer.
-    unmet = worked(entries) and (left or (lambda: open_items(hook.get("cwd"))))()
+    unmet = not pending and worked(entries) and (left or (lambda: open_items(hook.get("cwd"))))()
     if unmet and not asks(text):
         return {"decision": "block", "reason": "The contract for this change isn't met: %s. Keep going until fium done shows each one "
                 "met, or end on the question only the user can answer." % "; ".join(unmet)}

@@ -171,13 +171,22 @@ def unheard(entries, saved=None, cwd="."):
 
 
 def waiting(entries):
-    # A fium done the agent started in the background whose task notification hasn't come yet.
-    started = set()
+    # A fium done in the background, started so or moved there by the harness, whose task notification hasn't come yet.
+    started, done = set(), set()
     for _, _, blocks, texts in entries:
         for b in blocks:
-            if isinstance(b, dict) and b.get("type") == "tool_use" and (b.get("input") or {}).get("run_in_background") \
-                    and runs_done(b["input"].get("command", "")):
-                started.add(b.get("id"))
+            if not isinstance(b, dict):
+                continue
+            inp = b.get("input") or {}
+            if b.get("type") == "tool_use" and runs_done(inp.get("command", "")):
+                done.add(b.get("id"))
+                if inp.get("run_in_background"):
+                    started.add(b.get("id"))
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in done:
+                out = b.get("content")
+                out = out if isinstance(out, str) else " ".join(x.get("text", "") for x in out or [] if isinstance(x, dict))
+                if re.match(r"Command (?:did not complete within .*?|was )?moved to the background", out):
+                    started.add(b["tool_use_id"])
         for t in texts:
             started -= set(re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", t))
     return bool(started)
