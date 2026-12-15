@@ -106,7 +106,7 @@ def check_template_text(root):
             continue
         lines = p.read_text().splitlines()
         tmpl = [re.compile(re.escape(l).replace("NAME", r"\S+")) for l in t.read_text().splitlines() if not KEPT.match(l)]
-        left = [x for x in lines if any(t.fullmatch(x) for t in tmpl)]
+        left = [x for x in lines if any(rx.fullmatch(x) for rx in tmpl)]
         if left:
             if committed is None:
                 committed = not git(root, "rev-parse", "-q", "--verify", "HEAD").returncode
@@ -175,14 +175,21 @@ def check_promises(root, table, run):
     cells = [[c.strip() for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] for r in table[2:]]
     runs = [c[run] if len(c) > run else "" for c in cells]
     text = "\n".join(runs + [r for r, x in zip(table[2:], runs) if x.lower().startswith("blocked:")]).lower()
-    tests = ""
+    tests = []
     if TEST_RUN.search("\n".join(runs)):
-        tests = "".join(t for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if {"test", "tests"} & set(Path(n).parts) or "test" in Path(n).name)
-    missing = sorted(e for e in entries if e.lower() not in text and not (
-        " " in e and re.search(rf"""["']{re.escape(e.split()[1])}["']|\b{re.escape(e)}\b""", tests)))
+        tests = [l for n, t in code_files(root, skip=SKIP_DIRS - {"test", "tests"}) if {"test", "tests"} & set(Path(n).parts) or "test" in Path(n).name
+                 for l in t.splitlines()]
+
+    def invoked(e):
+        # A test runs a subcommand when it spells the command out ("demo stop"), or passes the word as an argument on a
+        # line that names the CLI ([DEMO, "stop"]). The word alone, as in assertIn("stop", out), runs nothing.
+        cli, _, word = e.partition(" ")
+        arg = re.compile(rf"""[\[(,]\s*["']{re.escape(word)}["']\s*[,\])]""")
+        return word and any(re.search(rf"\b{re.escape(e)}\b", l) or cli.lower() in l.lower() and arg.search(l) for l in tests)
+    missing = sorted(e for e in entries if e.lower() not in text and not invoked(e))
     if not missing:
         return []
-    return [finding("G2", "warn", "GOALS.md", "promised but measured nowhere: " + ", ".join(f"`{e}`" for e in missing),
+    return [finding("G2", "error", "GOALS.md", "unmeasured: promised but measured nowhere: " + ", ".join(f"`{e}`" for e in missing),
                     "add a How we know row whose Run cell runs it (or runs the tests that do), or a row naming it with Run "
                     "`blocked: <why it can't be measured yet>`")]
 
