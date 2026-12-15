@@ -637,6 +637,17 @@ class Docs(unittest.TestCase):
         judge = (ROOT / "SKILL.md").read_text().split("## Judge a change")[1].split("\n## ")[0]
         self.assertNotIn("keeps it open too", judge, "what holds a change is listed in K3")
 
+    def test_skill_gives_the_exact_fium_done_commands(self):
+        # Agents read fium done --help about twice a change to find these forms.
+        skill = (ROOT / "SKILL.md").read_text()
+        for form in ('`fium done --start --expect "<R>" "<test cmd>"`', '`fium done --by-hand "<row words>" "<what you saw>"`',
+                     "`fium done --costly`"):
+            self.assertIn(form, skill)
+        self.assertIn("one `--expect` per R", skill)
+        self.assertIn("one `--by-hand` per row", skill)
+        self.assertIn("once per tree", skill)
+        self.assertIn("never pipe it through grep or tail", skill)
+
     def test_check_reports_exactly_the_ticked_rules(self):
         # A finding cites a rule that still exists, and a rule marked as checked has a check behind it.
         rules_md = (ROOT / "RULES.md").read_text()

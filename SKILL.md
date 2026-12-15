@@ -34,14 +34,14 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
 
 ## Build a change (W)
 1. Read GOALS.md and the code it touches, then reply once with the plan and the questions (W1).
-2. On yes: write each R's test, then `fium done --start --expect "<R>" "<its test>"` for each R (the contract, and the live rows' before; it refuses a test that already passes); for a change users see, the W6 list; code to green; then `fium done --by-hand` (W6).
-3. Report each R, which paths ran for real and the numbers in the user's words (W4). Once it's done, land it (W5).
+2. On yes, write each R's test, then freeze the contract and the live rows' before, one `--expect` per R (it refuses a test that already passes): `fium done --start --expect "<R>" "<test cmd>"`. For a change users see, make the W6 list. Code to green.
+3. Judge it (below). Report each R, which paths ran for real and the numbers in the user's words (W4). Once it's done, land it (W5).
 
 ## Judge a change
 1. The plan predicts the numbers the change moves (W1).
-2. Built, always judge it with `fium done`, not `fium compare`: every How we know row, measured where the change left the base branch and now. Add `--costly` for the agent evals only after stating their tokens and reps (L1, L2), predicting each verdict (W1) and running only the tasks `fium affects <base>..HEAD` names (L2).
+2. Run `fium done` in the repo you changed, once per tree, and read all its output; never pipe it through grep or tail. It measures every How we know row where the change left the base branch and now. Record each by-hand row it lists, one `--by-hand` per row; this reads that tree's last run: `fium done --by-hand "<row words>" "<what you saw>"`. Agent evals run only with `fium done --costly`, after stating their tokens and reps (L1) and predicting each verdict, for the tasks `fium affects <base>..HEAD` names (L2).
 3. Exit 0: done (K3). Otherwise fix what it holds: make each row run clean or add the one missing; a number worse than its cap gets simplified until it's the same or better. Only if it can't without lowering quality, show the user the numbers and ask, saying what was found and why you can't settle it. Never cross a limit. Tell it under each goal's name, as `fium done` prints it (W4).
-4. Judge the repo you changed, once per tree: `--by-hand` reads that tree's last run. A sibling linked in (`file:../x`) is the same at the base and now, so a repo that uses it can't judge a change to it; that change is judged in the sibling's own repo, by its row that runs its users.
+4. A sibling linked in (`file:../x`) is the same at the base and now, so a repo that uses it can't judge a change to it; that change is judged in the sibling's own repo, by its row that runs its users.
 5. `fium compare <base-run> <run>` judges two runs directly. A stale verdict means the run measured another commit or a dirty tree (K2).
 
 ## Loop
