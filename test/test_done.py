@@ -425,6 +425,15 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("Couldn't measure: tests pass (failed at the base)", out)
         self.assertEqual(code, 3)
 
+    def test_a_command_that_couldnt_measure_says_how_it_failed(self):
+        self.write(**{"t.py": "import sys; print('working'); sys.exit('no fixtures at the base')"}); self.git("commit", "-qam", "broken base")
+        self.write(**{"t.py": "pass"})
+        out = self.done("--costly")[1]
+        self.assertIn("Couldn't measure: tests pass (failed at the base)", out)
+        self.assertIn("`python3 t.py` exited 1 at the base: no fixtures at the base", out)
+        self.write(**{"t.py": "import sys; sys.exit(3)"})
+        self.assertIn("`python3 t.py` exited 3: nothing on stderr", self.done("--costly")[1])
+
     def test_a_costly_rows_base_is_measured_fresh_beside_now_never_cached(self):
         self.write(**{"e.py": "import os; print(os.environ.get('WORLD', '1'))"}); self.git("commit", "-qam", "world")
         os.environ["WORLD"] = "1"; self.done("--costly")

@@ -64,7 +64,8 @@ def execute(cmd, cwd):
 
 def measure(raw, name):
     # A command's last line is either a run file (RULES.md K1), whose metrics count, or a number, named after its row.
-    out = {"ok": raw["code"] == 0, "s": raw["s"], "metrics": {}, "limits": {}, "fails": f"timed out after {raw['timeout']}s" if raw.get("timeout") else "fails"}
+    out = {"ok": raw["code"] == 0, "s": raw["s"], "metrics": {}, "limits": {}, "fails": f"timed out after {raw['timeout']}s" if raw.get("timeout") else "fails",
+           "code": raw["code"], "stderr": next((l.strip() for l in reversed(raw["err"].splitlines()) if l.strip()), "")[:160]}
     lines = raw["out"].strip().splitlines()
     last = lines[-1].strip() if lines else ""
     if "run" in raw:
@@ -526,6 +527,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
             owner[(c, name)] = ([i for i in users if claims(name, rows[i]["where"])] or
                                 [i for i in users if claims(name, rows[i]["text"])] or users)[0]
     blocked, hard, grew, pending, unmeasured, other_model, failed, verdicts, news, table = [], [], [], [], [], [], [], {}, [], []
+    broke = {}
     # By default a row shows only when something in it moved or needs doing, and then without its unchanged numbers;
     # --full shows them all. Each line is loud (shows the row), context (shown with it) or quiet (--full only).
     buf, shown, hid = [], [None], []
@@ -585,6 +587,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
                                                      + (here[c].get("last") or "no output")), "loud")
             # Live state is the row's only reading, so a row that read no number measured nothing.
             unmeasured.append(f"{r['metric']} (live: {'no before' if got else 'printed no number' if here[c]['ok'] else 'fails'})")
+            here[c]["ok"] or broke.setdefault(c, (here[c], ""))
             continue
         if c not in here:
             say(f"       costly `{short(c)}`: not run; state its cost, then fium done --costly", "loud")
@@ -609,6 +612,7 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
                 # A command that failed at the base measured nothing to hold now against, for every row that runs it.
                 why = "fails before and after" if not h["ok"] else "failed at the base"
                 unmeasured += [f"{x['metric']} ({why})" for x in rows if x["cmd"] == c and x["kind"] != "live"]
+                broke[c] = (h, "") if not h["ok"] else (b, " at the base")
         else:
             say(f"       `{short(c)}`: {state}, as above", "ctx" if h["ok"] else "loud")
         if first and b["ok"] and not h["ok"]:
@@ -724,6 +728,8 @@ def done(repo, sha, branch, costly=False, print=print, skip_live=False, need_con
         print(f"Not measured yet: {', '.join(dict.fromkeys(pending))} (costly). It isn't done until they run, or the user says they needn't.")
     if unmeasured:
         print(f"Couldn't measure: {', '.join(unmeasured)}. It isn't done until they run clean, or the user says they needn't.")
+        for c, (m, where) in broke.items():
+            print(f"`{short(c)}` exited {m['code']}{where}: {m['stderr'] or 'nothing on stderr'}")
         if any(u.endswith("(live: no before)") for u in unmeasured):
             print("A live row's before is read once, when the plan is frozen: fium done --start.")
     if still_open:
