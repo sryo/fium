@@ -61,8 +61,12 @@ def entry(line):
     try:
         row = json.loads(line)
         m = row.get("message") or {}
+        att = row.get("attachment") or {}
     except (ValueError, AttributeError):
         return None
+    if not m and att.get("type") == "queued_command" and isinstance(att.get("prompt"), str):
+        # What arrived while the agent worked: a task's notification, or the user's words.
+        m = {"role": "user", "content": att["prompt"]}
     c = m.get("content")
     blocks = [{"type": "text", "text": c}] if isinstance(c, str) else c if isinstance(c, list) else []
     return row, m, blocks, [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
@@ -149,3 +153,16 @@ def unheard(entries, saved=None, cwd="."):
                 at, when = parse_ts((v or {}).get("at")), ts or datetime.datetime.now(datetime.timezone.utc)
                 if v and v.get("code") and (saved is None or at and at <= when and spoke is not True and (not spoke or at > spoke)):
                     yield row, what, v
+
+
+def waiting(entries):
+    # A fium done the agent started in the background whose task notification hasn't come yet.
+    started = set()
+    for _, _, blocks, texts in entries:
+        for b in blocks:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and (b.get("input") or {}).get("run_in_background") \
+                    and runs_done(b["input"].get("command", "")):
+                started.add(b.get("id"))
+        for t in texts:
+            started -= set(re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", t))
+    return bool(started)

@@ -3,7 +3,7 @@ that landed a change while fium done's last word on it was that it isn't done (W
 import json, re, sys
 from pathlib import Path
 
-from transcript import NOT_DONE, by_user, recent_entries, top, unheard
+from transcript import NOT_DONE, by_user, recent_entries, top, unheard, waiting
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
@@ -38,11 +38,17 @@ def saved_for(checkout):
 
 
 def landed_unheard(lines, saved=None, cwd="."):
-    # What fium done said when the last landing of this turn went in while it wasn't done; see transcript.unheard.
+    # The verdict the last landing of this turn went in on while fium done said it isn't done (see transcript.unheard), unless
+    # a fium done in the background hasn't reported yet, or the hook already sent this verdict back.
+    entries = list(recent_entries(lines))
+    if waiting(entries):
+        return None
+    told = " ".join(t for _, _, _, texts in entries for t in texts if t.startswith("Stop hook feedback"))
     hit = None
-    for _, _, v in unheard(recent_entries(lines), saved, cwd):
-        hit = v
-    return hit and quoted(hit)
+    for _, _, v in unheard(entries, saved, cwd):
+        if not (v.get("at") and v["at"] in told):
+            hit = v
+    return hit
 
 
 def quoted(v):
@@ -70,9 +76,9 @@ def verdict(hook, ids, left=None, saved=None):
     except OSError:
         landed = None
     if landed:
-        return {"decision": "block", "reason": "This change went in while fium done's last word on it was that it isn't done: %s "
+        return {"decision": "block", "reason": "This change went in while fium done's last word on it (saved %s) was that it isn't done: %s "
                 "Tell the user plainly that it isn't done and what is left, then fix it and run fium done again, or ask them whether "
-                "it can go in as it is." % landed}
+                "it can go in as it is." % (landed.get("at"), quoted(landed))}
     text = hook.get("last_assistant_message")
     if text is None:
         try:

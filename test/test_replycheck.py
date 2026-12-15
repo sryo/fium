@@ -1,6 +1,13 @@
 import json, unittest
 import os, tempfile
-from replycheck import found, landed_unheard, turn_text, verdict
+from replycheck import found, quoted, turn_text, verdict
+import replycheck
+
+
+def landed_unheard(*a):
+    # What the verdict a landing went in on said, or None.
+    v = replycheck.landed_unheard(*a)
+    return v and quoted(v)
 
 IDS = {"P1", "L3", "W4", "W7", "K5", "G2"}
 
@@ -102,6 +109,30 @@ class SavedVerdict(unittest.TestCase):
                 asked = []
                 landed_unheard(self.turn(cmd=cmd, cwd=os.path.join(t, "a")), lambda repo: asked.append(str(repo)))
                 self.assertEqual(asked, [os.path.join(t, want)], cmd)
+
+    def test_a_fium_done_still_running_in_the_background_holds_the_check_until_it_reports(self):
+        start = timed(entry("assistant", {"type": "tool_use", "id": "bg", "name": "Bash", "input": {"command": "fium done", "run_in_background": True}}), 1)
+        turn = [timed(entry("user", text("ship it")), 0), start, timed(res("bg", "Command running in background with ID: b1."), 1),
+                timed(use("p", "git push"), 2), timed(res("p", ""), 2)]
+        saved = lambda repo: saved_at(1)
+        self.assertIsNone(landed_unheard(turn, saved), "its verdict isn't in yet")
+        told = {"type": "attachment", "timestamp": at(3), "attachment": {"type": "queued_command", "prompt":
+                "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>bg</tool-use-id>\n<status>completed</status>\n</task-notification>"}}
+        self.assertIn("got worse", landed_unheard(turn + [json.dumps(told)], saved))
+
+    def test_the_same_saved_verdict_is_sent_back_once(self):
+        with tempfile.TemporaryDirectory() as t:
+            f = os.path.join(t, "s.jsonl")
+            hook = {"transcript_path": f, "last_assistant_message": "Pushed.", "cwd": "/r"}
+            saved = lambda repo: saved_at(1)
+            with open(f, "w") as out:
+                out.write("\n".join(SavedVerdict.turn()) + "\n")
+            reason = verdict(hook, IDS, lambda: [], saved)["reason"]
+            feedback = {"type": "user", "isMeta": True, "timestamp": at(3), "message": {"role": "user", "content": "Stop hook feedback:\n" + reason}}
+            with open(f, "a") as out:
+                out.write(json.dumps(feedback) + "\n" + timed(entry("assistant", text("It isn't done: loc grew.")), 4) + "\n")
+            self.assertIsNone(verdict(hook, IDS, lambda: [], saved), "already sent back")
+            self.assertIn("got worse", verdict(hook, IDS, lambda: [], lambda repo: {**saved_at(1), "at": "2026-12-15T10:01:45+00:00"})["reason"], "another verdict is news")
 
 
 NOT_DONE = "bundle_kb, loc got worse past its margin. Simplify it, or the user lets it pass."
