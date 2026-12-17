@@ -3,7 +3,7 @@ that landed a change while fium done's last word on it was that it isn't done (W
 import json, os, re, sys
 from pathlib import Path
 
-from transcript import MERGES, NOT_DONE, by_user, landing, recent_entries, shell, top, unheard, waiting
+from transcript import MERGES, NOT_DONE, by_user, landing, recent_entries, running, shell, top, unheard, waiting
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
@@ -46,10 +46,23 @@ def uses_fium(cwd, entries):
                and re.search(r"\bfium\b", (b.get("input") or {}).get("command", "")) for _, _, blocks, _ in entries for b in blocks)
 
 
-def worked(entries):
-    # The turn edited files, through a tool or the shell, or landed something; answering a question does neither.
-    return any(isinstance(b, dict) and b.get("type") == "tool_use" and (b.get("name") in EDITS or MERGES.search(b.get("name", ""))
-               or b.get("name") == "Bash" and writes((b.get("input") or {}).get("command", ""))) for _, _, blocks, _ in entries for b in blocks)
+def worked(entries, here):
+    # The turn edited files in this checkout, through a tool or the shell, or landed something; answering a question does neither.
+    def did(b):
+        inp, name = b.get("input") or {}, b.get("name", "")
+        if name in EDITS:
+            return inside(inp.get("file_path") or inp.get("notebook_path") or ".", here)
+        if name != "Bash":
+            return MERGES.search(name)
+        cmd = inp.get("command", "")
+        went = [a or c for a, c in re.findall(r"\bcd\s+([^\s;&|']+)|\bgit\s+-C\s+([^\s;&|']+)", shell(cmd))]
+        return writes(cmd) and (not went or any(inside(d, here) for d in went))
+    return any(isinstance(b, dict) and b.get("type") == "tool_use" and did(b) for _, _, blocks, _ in entries for b in blocks)
+
+
+def inside(path, here):
+    p = (here / os.path.expanduser(path)).resolve()
+    return p == here or here in p.parents
 
 
 def writes(cmd):
@@ -117,10 +130,10 @@ def open_items(cwd, session=None):
 OPEN = "This change isn't finished"
 
 
-def stuck(entries):
+def stuck(entries, here):
     # Sent back twice for it with nothing done in between, or five times in all: the agent can't go on by itself.
     sent = [i for i, (_, _, _, texts) in enumerate(entries) if any(t.startswith("Stop hook feedback") and OPEN in t for t in texts)]
-    return len(sent) >= 5 or len(sent) >= 2 and not worked(entries[sent[-2] + 1:])
+    return len(sent) >= 5 or len(sent) >= 2 and not worked(entries[sent[-2] + 1:], here)
 
 
 def verdict(hook, ids, left=None, saved=None):
@@ -146,8 +159,10 @@ def verdict(hook, ids, left=None, saved=None):
         text = turn_text(entries)
     # A turn that worked on the change ends once nothing is owed or it waits on work still running. A question isn't a way
     # out: what only the user can give is recorded, and then it isn't owed.
-    owed = worked(entries) and not waiting(entries, every=True) and (left or (lambda: open_items(hook.get("cwd"), hook.get("session_id"))))()
-    if owed and stuck(entries):
+    here = top(cwd)
+    owed = worked(entries, here) and (left or (lambda: open_items(cwd, hook.get("session_id"))))()
+    owed = owed and not running(path) and owed
+    if owed and stuck(entries, here):
         return {"systemMessage": "fium: this turn ended with work left: %s." % "; ".join(owed)}
     if owed:
         return {"decision": "block", "reason": OPEN + ": %s. Keep going until fium done shows it settled. If one waits on a credential, a "

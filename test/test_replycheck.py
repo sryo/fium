@@ -281,6 +281,20 @@ class Landing(unittest.TestCase):
         over = entry("user", text("<task-notification>\n<tool-use-id>a</tool-use-id>\n</task-notification>"))
         self.assertIsNotNone(verdict({**self.contract_turn(EDIT, res("e", "ok"), *agent, over), "last_assistant_message": "All set."}, IDS, left), "it reported")
 
+    def test_background_work_from_before_the_user_spoke_counts_and_a_server_doesnt(self):
+        left = lambda: ["empty input parses"]
+        bg = lambda cmd: [entry("assistant", {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": cmd, "run_in_background": True}}),
+                          res("a", "Command running in background with ID: b1. Output")]
+        turn = lambda cmd: {**self.contract_turn(*bg(cmd), entry("user", text("also tidy it")), EDIT, res("e", "ok")), "last_assistant_message": "Waiting."}
+        self.assertIsNone(verdict(turn("fium done"), IDS, left))
+        self.assertIsNotNone(verdict(turn("npm run dev"), IDS, left), "a server never finishes")
+
+    def test_work_in_another_repo_isnt_this_changes(self):
+        left = lambda: ["empty input parses"]
+        away = entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": "/elsewhere/x.py"}})
+        for call in (away, use("e", "cd /elsewhere && git commit -qam x"), use("e", "git -C /elsewhere commit -qam x")):
+            self.assertIsNone(verdict({**self.contract_turn(call, res("e", "ok")), "last_assistant_message": "Done there."}, IDS, left), call)
+
     def test_what_fium_done_saved_is_held_only_for_the_session_and_tree_it_judged(self):
         import subprocess
         from pathlib import Path

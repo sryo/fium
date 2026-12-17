@@ -180,18 +180,21 @@ def landed_on(v, when):
 GOES_ON = re.compile(r"(?:Command|MCP tool) .*?(?:running in|moved to the) background|Async agent launched|Workflow launched in background", re.S)
 
 
-def waiting(entries, every=False):
-    # A fium done in the background whose task notification hasn't come yet; every counts any other command, agent or workflow too.
-    started, calls = set(), set()
+SERVES = re.compile(r"\b(dev|serve|server|preview|watch|http\.server|tail -f)\b|\b(npm|pnpm|yarn|bun)\s+start\b")
+
+
+def background(entries, counts):
+    # Whether a call counts(its command) wants went on in the background and its task notification hasn't come yet.
+    started, calls = set(), {}
     for _, _, blocks, texts in entries:
         for b in blocks:
             if not isinstance(b, dict):
                 continue
-            if b.get("type") == "tool_use" and (every or runs_done((b.get("input") or {}).get("command", ""))):
-                calls.add(b.get("id"))
-                if b.get("name") == "Bash" and (b.get("input") or {}).get("run_in_background"):
-                    started.add(b.get("id"))
-            elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+            if b.get("type") == "tool_use":
+                calls[b.get("id")] = (b.get("input") or {}).get("command", "")
+                if b.get("name") == "Bash" and (b.get("input") or {}).get("run_in_background") and counts(calls[b["id"]]):
+                    started.add(b["id"])
+            elif b.get("type") == "tool_result" and counts(calls.get(b.get("tool_use_id"), "")):
                 out = b.get("content")
                 out = out if isinstance(out, str) else " ".join(x.get("text", "") for x in out or [] if isinstance(x, dict))
                 if GOES_ON.match(out[:200]):
@@ -199,3 +202,18 @@ def waiting(entries, every=False):
         for t in texts:
             started -= set(re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", t))
     return bool(started)
+
+
+def waiting(entries):
+    return background(entries, runs_done)
+
+
+def running(path, tail=20_000_000):
+    # Any command, agent or workflow still going, started before the user last spoke too; a server never ends, so it isn't
+    # waited on. Only the lines that can say so are parsed, from the session's last stretch.
+    if not path.is_file():
+        return False
+    with path.open("rb") as f:
+        f.seek(max(0, path.stat().st_size - tail))
+        lines = [l for l in f.read().splitlines() if b"background" in l or b"launched" in l or b"<tool-use-id>" in l]
+    return background(filter(None, map(entry, lines)), lambda cmd: not SERVES.search(cmd))

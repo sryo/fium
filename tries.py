@@ -91,7 +91,7 @@ def attempt(repo, a, base, branch, anchor, changes, feature=None):
     res = done(repo, base, branch, a.costly)
     if feature:
         # fium done still holds the whole change for what's looked at by hand or costly; an idea for it isn't parked on them.
-        res.update(unseen=[], pending=[])
+        res.update(unseen=[], pending=[], unshown=[])
     status, reason = outcome(res, a.target, cut)
     if status == "keep" and anchor != base and not feature:
         # Small rises that each pass against the last keep can't add up: the branch is held to where it left main too.

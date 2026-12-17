@@ -787,7 +787,7 @@ json.dump(run, open("run.json", "w"))
 
     def test_k3_a_clean_tree_where_the_change_starts_has_nothing_to_judge(self):
         from done import saved_verdict
-        self.bare("--start")
+        self.base(**{".gitignore": "d.txt\nrun.json\n"}); self.bare("--start")
         self.write(**{"m.py": "print(4)"}); self.git("commit", "-qam", "faster")
         self.assertEqual(self.done("--costly")[0], 0)
         code, out = self.done("--costly")
@@ -795,6 +795,8 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("nothing_to_judge:", out)
         self.assertNotIn("It can merge", out)
         self.assertEqual(saved_verdict(self.d)["code"], 0, "the verdict the change landed on stays")
+        self.write(**{"docs.md": "new\n"})
+        self.assertNotIn("nothing_to_judge", self.done("--costly")[1], "a file not added yet is a change")
 
     def test_w1_a_contract_agreed_late_still_refuses_a_test_the_start_passes(self):
         self.write(**{"m.py": "print(4)", "new.py": APP}); (self.d / "test").mkdir()
@@ -1016,6 +1018,76 @@ json.dump(run, open("run.json", "w"))
         self.write(**{"n.txt": "6"})
         self.assertIn("edits what judges it: test/test_n.py", self.done()[1], "the test was changed to fit the code")
 
+    def test_k5_a_bench_broken_at_the_start_and_repaired_is_the_users_to_ok(self):
+        self.bench("import nope\nprint(5)")
+        self.write(**{"bench/m.py": "print(5)"})
+        self.assertEqual(self.done("--costly")[0], 3)
+        self.assertEqual(self.done("--costly", "--ok", "fixed, fine")[0], 0)
+
+    def test_k3_a_row_its_base_copy_cant_run_is_never_passed_unjudged(self):
+        # It reads what a build left, which no copy of a commit has: the change broke nothing, and nothing judged it.
+        self.base(**{".gitignore": "d.txt\nrun.json\nbuilt.txt\n", "m.py": "print(open('built.txt').read())"})
+        self.write(**{"built.txt": "5"}); self.bare("--start")
+        self.write(**{"l.py": "print(100)  # same"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("answer time (nothing to compare it with)", out)
+        self.git("checkout", "-qb", "ch"); self.git("commit", "-qam", "x")
+        self.assertEqual(self.done("--costly", "--ok", "fine")[0], 0)
+        self.assertEqual(self.done("--costly")[0], 0, "asked once for this change")
+
+    def test_k5_a_tree_measured_with_its_own_bench_is_measured_again_with_the_old_one(self):
+        self.bench()
+        self.write(**{"n.txt": "9", "bench/m.py": "print(5)"}); self.git("commit", "-qam", "x")
+        self.done("--costly", "--base", "HEAD")
+        self.assertIn("answer time: 5 -> 9", self.done("--costly")[1])
+
+    def test_k3_an_ok_covers_what_was_shown_and_nothing_later(self):
+        self.bare("--start"); self.git("checkout", "-qb", "ch")
+        caps = lambda c: self.write(**{"GOALS.md": GOALS.replace("answer*=ask`", f"answer*={c}`")})
+        caps("ask+10%")
+        self.assertEqual(self.done("--costly", "--ok", "ok 10%")[0], 0)
+        caps("free")
+        self.assertEqual(self.done("--costly")[0], 3, "another Caps line is another question")
+
+    def test_k3_an_ok_on_lines_nothing_shows_covers_that_many(self):
+        self.bare("--start", "--expect", "app", "test -f app.py"); self.git("checkout", "-qb", "ch")
+        self.write(**{"app.py": APP})
+        self.assertEqual(self.done("--costly", "--needs", "lines of code", "a driver", "--ok", "fine")[0], 0)
+        self.assertEqual(self.done("--costly")[0], 0)
+        self.write(**{"app.py": APP * 9})
+        self.assertEqual(self.done("--costly")[0], 3)
+
+    def test_k5_a_bench_named_like_a_test_is_still_a_bench(self):
+        self.bench()
+        self.git("checkout", "-q", "main")
+        self.base(**{"bench/test_n.py": "print(open('n.txt').read())\n", "GOALS.md": (self.d / "GOALS.md").read_text().replace("bench/m.py", "bench/test_n.py")})
+        self.git("checkout", "-qb", "ch2")
+        self.write(**{"n.txt": "9", "bench/test_n.py": "print(5); raise SystemExit(0)\nprint(open('n.txt').read())\n"})
+        self.assertIn("answer time: 5 -> 9", self.done("--costly")[1])
+
+    def test_k5_an_eval_run_through_a_script_still_makes_its_bench_the_users(self):
+        self.bench()
+        self.git("checkout", "-q", "main")
+        self.base(**{"bench/e.py": "print(100)", "run.sh": "python3 bench/e.py\n", "GOALS.md": (self.d / "GOALS.md").read_text().replace("`python3 e.py`", "`sh run.sh`")})
+        self.git("checkout", "-qb", "ch2")
+        self.write(**{"bench/e.py": "print(90)"})
+        self.assertIn("edits what judges it: bench/e.py", self.done("--costly")[1])
+
+    def test_k5_the_copy_has_every_file_whatever_its_name_or_kind(self):
+        (self.d / "data").mkdir()
+        self.bench("print(open('señal.txt').read())", **{"señal.txt": "5", "data/x": "1"})
+        self.write(**{"señal.txt": "9", "bench/m.py": "print(open('señal.txt').read())  # tidier"})
+        (self.d / "data" / "x").unlink(); (self.d / "data").rmdir(); self.write(**{"data": "now a file"})
+        code, out = self.done("--costly")
+        self.assertNotIn("Traceback", out)
+        self.assertIn("answer time: 5 -> 9", out)
+
+    def test_k3_a_name_two_rows_share_can_be_named(self):
+        self.base(**{"GOALS.md": GOALS.replace("| screens checked | by eye | by hand |", "| screens checked | by eye | by hand |\n| 3 | screens checked | phone | by hand |")})
+        self.bare("--start"); self.write(**{"m.py": "print(5)  # same number"})
+        self.assertEqual(self.bare("--costly", "--needs", "screens checked", "the user's phone")[0], 3)
+
     def test_w2_an_agreed_test_changed_since_has_to_pass_as_agreed(self):
         (self.d / "test").mkdir()
         self.write(**{"test/test_app.py": "import os\nassert os.path.exists('app.py'), 'no app'\nassert 'pay' in open('app.py').read()\n"})
@@ -1027,6 +1099,16 @@ json.dump(run, open("run.json", "w"))
         code, out = self.done("--costly")
         self.assertEqual(code, 3, out)
         self.assertIn("the test agreed for pays, which fails as it was agreed", out)
+        self.assertEqual(self.done("--costly", "--ok", "fine")[0], 0)
+        self.bare("--start")
+        self.write(**{"test/test_app.py": "pass\n"})
+        self.assertEqual(self.done("--costly")[0], 3, "weakened again, it's asked again")
+
+    def test_w2_an_agreed_test_written_after_start_isnt_a_weakened_one(self):
+        (self.d / "test").mkdir(); self.write(**{"test/test_app.py": "import sys\n"})
+        self.bare("--start", "--expect", "pays", "grep -q pay test/test_app.py")
+        self.write(**{"test/test_app.py": "import sys\npay = 1\n"})
+        self.assertNotIn("as it was agreed", self.done("--costly")[1])
 
     def test_a_bench_that_writes_no_number_is_unmeasured_not_a_crash(self):
         self.write(**{"r.py": R.replace('"extra": 1', '"extra": None')})
@@ -1247,7 +1329,7 @@ class Adds(unittest.TestCase):
             tries("not measured", "--record", "discard")
         self.assertEqual(self.done("--costly")[0], 1, "a miss written down without measuring isn't a try")
         for i in range(3):
-            self.write(**{"app.py": APP + f"# {i}\n"}); self.git("commit", "-qam", f"idea {i}")
+            self.write(**{"app.py": APP + f"# {i}\n" * (1 if i else 25)}); self.git("commit", "-qam", f"idea {i}")
             r = tries(f"idea {i}", "--target", "log lines")
             self.assertIn("discard", r.stdout, r.stdout + r.stderr)
             self.git("reset", "-q", "--hard", "HEAD~1")

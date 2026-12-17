@@ -357,7 +357,7 @@ def repos_under(base, depth=3):
 
 
 def git(repo, *a):
-    return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
+    return subprocess.run(["git", "-c", "core.quotePath=off", "-C", str(repo), *a], capture_output=True, text=True)
 
 
 def base_branch(repo, base=None):
