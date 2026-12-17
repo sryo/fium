@@ -8,6 +8,16 @@ os.environ["FIUM_HOME"] = tempfile.mkdtemp()
 
 
 class Bench(unittest.TestCase):
+    def test_asks_counts_only_verdicts_left_to_the_user(self):
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, "r.json").write_text(json.dumps([[], ["grew"], ["grew", "unseen"], ["judge", "pending"]]))
+            run = lambda records: subprocess.run([sys.executable, str(ROOT / "bench" / "asks.py"), "--records", str(Path(t, records)), str(Path(t, "o.json"))],
+                                                 capture_output=True, text=True)
+            self.assertEqual(run("r.json").returncode, 0)
+            m = json.loads(Path(t, "o.json").read_text())["metrics"]
+            self.assertEqual((m["asks"]["samples"], m["asks_early"]["samples"]), ([2], [0]))
+            self.assertIn("no_records:", run("none.json").stderr)
+
     def test_writes_a_stamped_run_in_the_price_format(self):
         with tempfile.TemporaryDirectory() as t:
             out = Path(t) / "run.json"

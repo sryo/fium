@@ -61,7 +61,7 @@ def outcome(res, target, cut=False):
         return "crash", f"{', '.join(res['failed'])} fails now"
     if res["blocked"] or res["hard"] or res["grew"] or res["other_model"]:
         return "discard", moved(res) or "ran on another model"
-    if res["unmet"] or res["unmeasured"] or res["asks"] or res["pending"] or res["unseen"]:
+    if res["unmet"] or res["unmeasured"] or res["unshown"] or res["judge"] or res["dropped"] or res["needs"] or res["pending"] or res["unseen"]:
         return "park", "required evidence or review missing"
     if any(v["verdict"] == "inconclusive" and (v["run"] > v["base"]) == (v.get("dir", "lower") == "lower") for v in vs.values()):
         # Too close to call and moved the wrong way: more reps before anything is decided.

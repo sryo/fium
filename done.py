@@ -1,5 +1,5 @@
 """fium done: can this change merge? Every How we know row, measured where it left the base branch and now."""
-import hashlib, json, os, re, shlex, shutil, signal, statistics, subprocess, sys, tempfile, time
+import contextlib, hashlib, json, os, re, shutil, signal, statistics, subprocess, sys, tempfile, time
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -131,9 +131,28 @@ def unmeasured_siblings(repo):
             yield name, os.path.relpath(top, repo)
 
 
+@contextlib.contextmanager
+def copy_of(repo, sha):
+    # A throwaway worktree of sha beside the repo, so a test that looks for a sibling checkout finds it.
+    clear_left(repo)
+    # A timeout stops done or try with SIGTERM; exiting instead of dying lets it remove its copy on the way out.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda n, _: sys.exit(128 + n))
+    wt = Path(tempfile.mkdtemp(prefix=f".fium-done-{repo.name}-{os.getpid()}-", dir=repo.parent))
+    wt.rmdir()
+    git(repo, "worktree", "add", "--detach", "-q", str(wt), sha)
+    try:
+        for dep in ("node_modules", ".venv"):
+            if (repo / dep).is_dir():
+                (wt / dep).symlink_to(repo / dep)
+        yield wt
+    finally:
+        git(repo, "worktree", "remove", "--force", str(wt))
+        shutil.rmtree(wt, ignore_errors=True)
+
+
 def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False, again=()):
-    # The base is measured once per commit, in a throwaway worktree beside the repo (so a test that looks for a sibling
-    # checkout finds it), and kept only so the next done needn't redo it.
+    # The base is measured once per commit and kept only so the next done needn't redo it.
     cache = base_cache(repo, sha)
     have = json.loads(cache.read_text()) if cache.exists() else {}
     # A costly row runs against the live world (a browser's tabs, a model), so its base is measured now, beside the
@@ -143,24 +162,11 @@ def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False, agai
     # A command in again is measured anew and kept, unlike a fresh one.
     need = [c for c in cmds if c not in have or not have[c].get("confirmed") and (c in fresh or c in again)]
     if need:
-        clear_left(repo)
-        # A timeout stops done or try with SIGTERM; exiting instead of dying lets it remove its copy on the way out.
-        for sig in (signal.SIGTERM, signal.SIGHUP):
-            signal.signal(sig, lambda n, _: sys.exit(128 + n))
-        wt = Path(tempfile.mkdtemp(prefix=f".fium-done-{repo.name}-{os.getpid()}-", dir=repo.parent))
-        wt.rmdir()
-        git(repo, "worktree", "add", "--detach", "-q", str(wt), sha)
-        try:
-            for dep in ("node_modules", ".venv"):
-                if (repo / dep).is_dir():
-                    (wt / dep).symlink_to(repo / dep)
+        with copy_of(repo, sha) as wt:
             for c in need:
                 have[c] = execute(c, wt)
                 if now is not None and beside(c, have[c]):
                     now[c] = execute(c, repo)
-        finally:
-            git(repo, "worktree", "remove", "--force", str(wt))
-            shutil.rmtree(wt, ignore_errors=True)
         cache.parent.mkdir(parents=True, exist_ok=True)
         # A failed measurement isn't kept, so the next done tries it again.
         cache.write_text(json.dumps({c: x for c, x in have.items() if x["code"] == 0 and (c not in fresh or x.get("confirmed"))}))
@@ -202,6 +208,9 @@ def agree(repo, sha, expect, print=print):
     # Each test runs once before any code is written (W2): one that already passes can't show the new behaviour. Any
     # failure counts as red, an import of code not written yet included.
     green = [(w, c) for w, c in expect if execute(c, repo)["code"] == 0]
+    if green and tree(repo, sha)["change"]:
+        # Agreed once its code is written: the test still has to fail on the code the change started from.
+        green = passing_at_start(repo, sha, green)
     if green:
         retry = " ".join(f'--expect "{w}" "{c}"' for w, c in expect)
         print(f"already_passes: {'; '.join(f'`{c}` ({w})' for w, c in green)} passes before any code is written, so it doesn't "
@@ -212,6 +221,18 @@ def agree(repo, sha, expect, print=print):
     save_verdict(repo, None, [], unmet=[w for w, _ in expect], base=sha)
     print(f"fium done --start: the contract, against {sha[:7]}: {'; '.join(w for w, _ in expect)}")
     return 0
+
+
+def passing_at_start(repo, sha, expect):
+    # Those whose command passes in a copy of sha that has today's tests, so what fails is the code, not a missing test.
+    new = git(repo, "diff", "--name-only", sha, "--", *TESTS).stdout + git(repo, "ls-files", "--others", "--exclude-standard", "--", *TESTS).stdout
+    with copy_of(repo, sha) as wt:
+        for f in new.splitlines():
+            (wt / f).unlink(missing_ok=True)
+            if (repo / f).is_file():
+                (wt / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(repo / f, wt / f)
+        return [(w, c) for w, c in expect if execute(c, wt)["code"] == 0]
 
 
 def start(repo, sha, expect=(), print=print):
@@ -278,7 +299,8 @@ def added_code(repo, sha):
 
 
 # A test shows nobody anything new, so a change only to tests keeps what was looked at by hand (W6).
-NOT_TESTS = [f":(exclude,glob){g}" for g in ("**/test/**", "**/tests/**", "**/test_*", "**/*_test.*", "**/*.test.*", "**/*.spec.*")]
+TESTS = [f":(glob){g}" for g in ("**/test/**", "**/tests/**", "**/test_*", "**/*_test.*", "**/*.test.*", "**/*.spec.*")]
+NOT_TESTS = [t.replace("(", "(exclude,") for t in TESTS]
 
 
 def tree(repo, sha=None):
@@ -335,19 +357,44 @@ def look(repo, sha, notes):
     f.write_text(json.dumps(have))
 
 
-def accepted(repo, sha):
-    # How far the user let each number grow for this change, kept beside the base's cache (K3, K5).
-    f = runs_dir(repo) / f"done-{sha}.accept.json"
-    return f, (json.loads(f.read_text()) if f.exists() else {})
+def agreed(repo, sha):
+    # What the user agreed to for this change (--ok), and what only they can give (--needs), kept beside the base's cache
+    # (K3, K5), per checkout: another session's change from the same commit is another question.
+    f = runs_dir(repo) / f"done-{sha}-{hashlib.sha256(str(repo).encode()).hexdigest()[:8]}.agreed.json"
+    have = {"grew": {}, "dropped": [], "judge": [], "pending": [], "given": [], "needs": {}, **(json.loads(f.read_text()) if f.exists() else {})}
+    # Numbers let grow with fium done --accept, before --ok kept them.
+    before = runs_dir(repo) / f"done-{sha}.accept.json"
+    return f, {**have, "grew": {**(json.loads(before.read_text()) if before.exists() else {}), **have["grew"]}}
 
 
-def accept(repo, sha, pairs):
-    f, have = accepted(repo, sha)
-    for name, value in pairs:
-        try:
-            have[name] = float(value)
-        except ValueError:
-            sys.exit(f'bad_args: fium done --accept "{name}" {value!r}: the value is a number, the most the user lets it reach')
+def keep_agreed(repo, sha, res):
+    f, have = agreed(repo, sha)
+    have["grew"].update({n: res["verdicts"][n]["run"] for n in res["grew"]})
+    for k in ("dropped", "pending"):
+        have[k] = sorted({*have[k], *res[k]})
+    have["judge"] = sorted({*have["judge"], *res["judge"].values()})
+    have["given"] = sorted({*have["given"], *res["needs"]})
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(have))
+
+
+# What --needs calls code no row can reach.
+LINES = "lines of code"
+
+
+def need(repo, sha, pairs):
+    # A result or a row that waits on a credential, a device or a fact only the user has: theirs to settle, not the agent's.
+    f, have = agreed(repo, sha)
+    c = contract_file(repo, sha)
+    can = [i["what"] for i in (json.loads(c.read_text())["items"] if c.exists() else [])] + \
+        [r["metric"] for r in how_we_know((repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else "")]
+    can.append(LINES)
+    for words, what in pairs:
+        hit = [x for x in can if x == words] or [x for x in can if words.lower() in x.lower()]
+        if len(hit) != 1 or not what.strip():
+            sys.exit(f'no_such_item: fium done --needs "{words}": name one result or row by its words, then the credential, device or fact '
+                     f"only the user can give. The items: {'; '.join(can) or 'none'}")
+        have["needs"][hit[0]] = what.strip()
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
 
@@ -404,22 +451,35 @@ def done_main(a):
         sys.exit(start(repo, sha, a.expect or ()))
     if a.by_hand:
         look(repo, sha, a.by_hand)
-    if a.accept:
-        accept(repo, sha, a.accept)
+    if a.needs:
+        need(repo, sha, a.needs)
+    pinned = started_file(repo).exists() and str(repo) in json.loads(started_file(repo).read_text())
     said = []
     def tee(*x, **kw):
         said.append(" ".join(map(str, x)))
         a.json or print(*x, **kw)
     res = done(repo, sha, branch, a.costly, print=tee, skip_live=a.skip_live, need_contract=True, full=a.full)
-    code = 1 if res["blocked"] or res["hard"] or res["other_model"] or res["unmet"] else \
-        3 if res["uncontracted"] or res["grew"] or res["pending"] or res["unmeasured"] or res["asks"] or res["unseen"] else 0
-    ok = None
+    code, ok = whose_move(res), None
+    if not pinned and not res["changed"] and sha == git(repo, "rev-parse", "HEAD").stdout.strip():
+        # Judged against itself, a clean tree says nothing about a change; the verdict its change went in on stays.
+        tee(f"nothing_to_judge: the tree is clean and is where a change would start ({sha[:7]}). To judge commits already on "
+            f"{branch}, name the one before them: fium done --base <commit>")
+        a.json and print(json.dumps({"code": 1, "base": sha, "holds": holds(res), "rows": res["rows"]}))
+        sys.exit(1)
+    left = lambda whose: "; ".join(dict.fromkeys(f"{h['what']} ({h['state']})" for h in holds(res) if h["whose"] == whose))
     if code and a.ok:
         # The user's OK settles what only they decide (K3), never what the agent must fix.
-        fix = [f"{h['what']} ({h['state']})" for h in holds(res) if h["key"] in ("unmet", "uncontracted", "blocked", "other_model", "hard")]
-        tee(f"fix_first: {'; '.join(fix)}. The user's OK covers only what's theirs to decide: fix these, then fium done --ok again" if fix else
-            f"The user OKs what was left: {', '.join(dict.fromkeys(h['state'] for h in holds(res)))}. Their words: \"{a.ok.strip()}\". It can merge.")
-        code, ok = (1, None) if fix else (0, a.ok.strip())
+        if code == 1:
+            tee(f"fix_first: {left('agent')}. The user's OK covers only what's theirs to decide: fix these, then fium done --ok again")
+        else:
+            tee(f"The user OKs what was left: {', '.join(dict.fromkeys(h['state'] for h in holds(res)))}. Their words: \"{a.ok.strip()}\". It can merge.")
+            keep_agreed(repo, sha, res)
+            code, ok = 0, a.ok.strip()
+    elif code == 1:
+        tee(f"Your move: {left('agent')}. Keep going until these are settled, without asking: the user's OK can't clear them."
+            + (" What's theirs to decide waits until then." if left("user") else ""))
+    elif code:
+        tee(f"Only the user's decisions are left. Ask them once, all together: {left('user')}. On their yes: fium done --ok \"<their words>\"")
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha,
                  full="\n".join(said).splitlines(), key=res["tree"], ok=ok)
     if a.json:
@@ -432,8 +492,14 @@ def done_main(a):
 
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
 HOLDS = [("unmet", "result not met", "agent"), ("uncontracted", "adds code with no contract", "agent"), ("blocked", "broke or crossed a limit", "agent"), ("other_model", "ran on another model at the base", "agent"),
-         ("hard", "got worse, held hard", "agent"), ("grew", "got worse past its margin", "user"), ("pending", "costly, not run", "agent"),
-         ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("asks", "dropped from How we know", "user")]
+         ("hard", "got worse, held hard", "agent"), ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("unshown", "adds code no number shows", "agent"),
+         ("grew", "got worse past its margin", "user"), ("pending", "costly, not run", "user"), ("judge", "edits what judges it", "user"), ("dropped", "dropped from How we know", "user"),
+         ("needs", "waits on something only the user can give", "user")]
+
+
+def whose_move(res):
+    # fium done's exit code: 1 while anything is the agent's to do, 3 once only the user's decisions are left, 0 to land it.
+    return min((1 if whose == "agent" else 3 for key, _, whose in HOLDS if res[key]), default=0)
 
 
 def holds(res):
@@ -442,8 +508,8 @@ def holds(res):
     for key, state, whose in HOLDS:
         for w in res[key]:
             v = res["verdicts"].get(w) or next((t for t in res["rows"] if w in (t["row"], t["cmd"]) or w.startswith(t["row"] + " (")), {})
-            out.append({"state": {"adds": "adds code no number shows", "judge": "edits what judges it"}.get(w, state) if key == "asks" else state,
-                        "what": w, "whose": whose, "key": key, "goal": v.get("goal"), "row": v.get("row"), **{k: v[k] for k in ("base", "run", "cap") if k in v}})
+            out.append({"state": state, "what": w, "whose": whose, "key": key, "goal": v.get("goal"),
+                        "row": v.get("row"), **{k: v[k] for k in ("base", "run", "cap") if k in v}})
     return out
 
 
@@ -457,7 +523,7 @@ def save_verdict(repo, code, lines, unmet=(), base=None, full=None, key=None, ok
     have = json.loads(f.read_text()) if f.exists() else {}
     old = have.get(str(Path(repo).resolve())) or {}
     have[str(Path(repo).resolve())] = {"code": code, "head": git(repo, "rev-parse", "HEAD").stdout.strip(),
-                                       "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "said": [l for l in lines if not l.startswith(("fium done:", "  "))][-6:],
+                                       "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "said": [l for l in lines if not l.startswith(("fium done:", "  "))][-8:],
                                        "unmet": list(unmet), "base": base, "lines": full, "tree": key, "ok": ok,
                                        # earlier verdicts, newest first: a turn-end check judges a landing on the one it went in on
                                        "past": ([{k: old.get(k) for k in ("code", "said", "at", "ok")}] if old else []) + old.get("past", [])[:3]}
@@ -552,7 +618,8 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     here = {c: measure(x, label[c]) for c, x in raw.items()}
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
-    let = accepted(repo, sha)[1]
+    yes = agreed(repo, sha)[1]
+    let = yes["grew"]
     print(f"fium done: {'this tree' if now_tree['dirty'] else 'HEAD'} against {branch} at {sha[:7]}")
     for name, rel_path in unmeasured_siblings(repo):
         print(f"{name} is linked from {rel_path}: its changes aren't measured here; judge them in that repo.")
@@ -592,7 +659,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         for name in {**base[c]["metrics"], **here[c]["metrics"]}:
             owner[(c, name)] = ([i for i in users if claims(name, rows[i]["where"])] or
                                 [i for i in users if claims(name, rows[i]["text"])] or users)[0]
-    blocked, hard, grew, pending, unmeasured, other_model, failed, verdicts, news, table = [], [], [], [], [], [], [], {}, [], []
+    blocked, hard, grew, pending, unmeasured, no_base, other_model, failed, verdicts, news, table = [], [], [], [], [], [], [], [], {}, [], []
     broke = {}
     # By default a row shows only when something in it moved or needs doing, and then without its unchanged numbers;
     # --full shows them all. Each line is loud (shows the row), context (shown with it) or quiet (--full only).
@@ -651,13 +718,14 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
             got = here[c]["metrics"]
             say(f"       live `{short(c)}`: " + (reading(here[c], r) + " now" if got else ("" if here[c]["ok"] else here[c]["fails"] + ", ")
                                                      + (here[c].get("last") or "no output")), "loud")
-            # Live state is the row's only reading, so a row that read no number measured nothing.
-            unmeasured.append(f"{r['metric']} (live: {'no before' if got else 'printed no number' if here[c]['ok'] else 'fails'})")
+            # Live state is the row's only reading, so a row that read no number measured nothing. A before nobody read can't
+            # be read any more, so it's said, never held.
+            (no_base if got else unmeasured).append(f"{r['metric']} (live: {'no before' if got else 'printed no number' if here[c]['ok'] else 'fails'})")
             here[c]["ok"] or broke.setdefault(c, (here[c], ""))
             continue
         if c not in here:
-            say(f"       costly `{short(c)}`: not run; state its cost, then fium done --costly", "loud")
-            pending.append(r["metric"])
+            say(f"       costly `{short(c)}`: not run" + (", as the user agreed" if r["metric"] in yes["pending"] else "; state its cost, then fium done --costly"), "loud")
+            pending += [] if r["metric"] in yes["pending"] else [r["metric"]]
             continue
         b, h = base[c], here[c]
         i = rows.index(r)
@@ -675,9 +743,10 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
             if env and env["verdict"] == "not comparable":
                 other_model.append(short(c))
             if not b["ok"]:
-                # A command that failed at the base measured nothing to hold now against, for every row that runs it.
+                # A command that failed at the base has nothing to hold now against, for every row that runs it: fixed if
+                # it runs now, still the agent's to fix if it doesn't.
                 why = "fails before and after" if not h["ok"] else "failed at the base"
-                unmeasured += [f"{x['metric']} ({why})" for x in rows if x["cmd"] == c and x["kind"] != "live"]
+                (no_base if h["ok"] else unmeasured).extend(f"{x['metric']} ({why})" for x in rows if x["cmd"] == c and x["kind"] != "live")
                 broke[c] = (h, "") if not h["ok"] else (b, " at the base")
         else:
             say(f"       `{short(c)}`: {state}, as above", "ctx" if h["ok"] else "loud")
@@ -696,7 +765,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         for name in mine:
             if name not in b["metrics"]:
                 say(f"     {'new':>9}  {name}: {statistics.median(h['metrics'][name]['samples']):g}", "loud")
-                news.append(name)
+                news += [name] if b["ok"] else []
         same = 0
         for name, m in b["metrics"].items():
             if name not in mine:
@@ -712,7 +781,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
             lower = m.get("dir", "lower") == "lower"
             past = v["verdict"] == "worse" or v["verdict"] == "inconclusive" and v["base"] and (
                 v["run"] / v["base"] > 1 + rel(name) if lower else v["run"] / v["base"] < 1 - rel(name))
-            # A number the user let grow (fium done --accept) passes up to where they said; a hard cap or a limit never does.
+            # A number the user let grow (fium done --ok) passes up to where they said; a hard cap or a limit never does.
             if past and v["cap"] != "hard" and name in let and (v["run"] <= let[name] if lower else v["run"] >= let[name]):
                 say(f"     {'accepted':>9}  {name}: {v['base']:g} -> {v['run']:g} (the user let it reach {let[name]:g})", "loud")
                 continue
@@ -732,7 +801,8 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     # can't get there without lowering quality; an ask one past its margin merges only if the user lets it.
     blocked, hard, grew = (list(dict.fromkeys(x)) for x in (blocked, hard, grew))
     if unmet:
-        print(f"Not done: {', '.join(unmet)} isn't met yet. Keep going until it is, or ask the user what only they can answer.")
+        print(f"Not done: {', '.join(unmet)} isn't met yet. Keep going until it is. If one waits on a credential, a device or a fact only the user has: "
+              'fium done --needs "<result>" "<what>"')
     if blocked:
         print(f"Not done: {', '.join(blocked)} broke or crossed a limit. Fix it.")
     if other_model:
@@ -741,27 +811,24 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         print(f"Not done: {', '.join(hard)} (hard) got worse. Make it the same or better, or agree with the user it can't be without lowering quality.")
     if grew:
         print(f"{', '.join(grew)} got worse past its margin. Simplify it, or the user lets it pass.")
-        print("Once the user agrees: fium done " + " ".join(f"--accept {shlex.quote(n)} {verdicts[n]['run']:g}" for n in grew))
     # K4: what a change adds needs a better number or a new one; more passing tests isn't that number.
-    asks = []
     shown_by = [n for n in news if n != "tests passing"] + [n for n, v in verdicts.items() if v["verdict"] == "better" and n != "tests passing"]
     added = added_code(repo, sha) if rows else 0
-    if added >= ADDS and not shown_by:
+    unshown = [f"{added} lines of code"] if added >= ADDS and not shown_by else []
+    if unshown:
         print(f"This change adds {added} lines of code no number shows. Add a How we know row that runs it the way the user does, "
               "from their action to what they see: each fallback, and what the screen shows after each. Use the cheapest run "
-              "that gets there, headless; live: only when nothing cheaper reaches it. Ask the user to let it pass only when no row can reach it, "
-              "and say in the question what the lines do and why nothing can measure them.")
-        asks.append("adds")
+              "that gets there, headless; live: only when nothing cheaper reaches it. "
+              'Ask the user only when no row can reach it: fium done --needs "lines of code" "<what the lines do and why nothing can measure them>"')
     # W1: code a change adds answers to a contract agreed before it was written. A fium try attempt is judged by its target instead.
     uncontracted = [f"{added} lines of code"] if need_contract and added >= ADDS and not items else []
     if uncontracted:
         print(f"no_contract: this change adds {added} lines of code and no contract says what they're for. Agree the plan's results "
               'with the user, each with a test that fails now, then: fium done --start --expect "<R>" "<test>"')
     now, runs = {r["metric"] for r in rows}, {r["cmd"] for r in rows}
-    dropped = list(dict.fromkeys(r["metric"] for r in then if r["metric"] not in now and r["cmd"] not in runs))
+    dropped = list(dict.fromkeys(r["metric"] for r in then if r["metric"] not in now and r["cmd"] not in runs and r["metric"] not in yes["dropped"]))
     if dropped:
         print(f"Dropped from How we know: {', '.join(dropped)}. A cut nothing measures isn't kept: put it back, or the user says it can go.")
-        asks += dropped
     for r in rows:
         w = not old(r) and re.search(r"\b(dry|stub|fake)\b", f"{r['cmd'] or ''} {r['where']}", re.I)
         if w:
@@ -785,22 +852,34 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     judges = globs(repo, "judge", [g for g in JUDGE if not g.startswith("test")])
     edits += [f for st, f in (l.split("\t", 1) for l in git(repo, "diff", "--name-status", "--no-renames", sha).stdout.splitlines() if "\t" in l)
               if st != "A" and any(fnmatch(f, g) for g in judges)]
+    # Each edit, with a stamp of what it left: agreed to once, it's asked again only when it changes.
+    stamp = lambda e: hashlib.sha256((e + ((repo / e).read_text(errors="ignore") if (repo / e).is_file() else "")).encode()).hexdigest()[:16]
+    edits = {e: stamp(e) for e in edits if stamp(e) not in yes["judge"]}
     if edits:
         print(f"This change edits what judges it: {'; '.join(edits)}. The user OKs it, or put it back.")
-        asks.append("judge")
+    # What waits on something only the user can give is their move; what broke never is.
+    needs = []
+    for held in (unmet, pending, unmeasured, unseen, unshown):
+        for item, what in yes["needs"].items():
+            for x in [x for x in held if x == item or x.startswith(item + " (") or held is unshown and item == LINES]:
+                held.remove(x)
+                needs += [] if f"{item}: {what}" in yes["given"] else [f"{item}: {what}"]
+    needs = list(dict.fromkeys(needs))
     if pending and not (blocked or hard):
-        print(f"Not measured yet: {', '.join(dict.fromkeys(pending))} (costly). It isn't done until they run, or the user says they needn't.")
+        print(f"Not measured yet: {', '.join(dict.fromkeys(pending))} (costly). Run them with --costly after stating their cost, or the user says they needn't.")
     if unmeasured:
-        print(f"Couldn't measure: {', '.join(unmeasured)}. It isn't done until they run clean, or the user says they needn't.")
-        for c, (m, where) in broke.items():
-            print(f"`{short(c)}` exited {m['code']}{where}: {m['stderr'] or 'nothing on stderr'}")
-        if any(u.endswith("(live: no before)") for u in unmeasured):
+        print(f"Couldn't measure: {', '.join(unmeasured)}. It isn't done until they run clean.")
+    if no_base:
+        print(f"Nothing to compare with: {', '.join(no_base)}. What they read now is shown, not judged.")
+        if any(u.endswith("(live: no before)") for u in no_base):
             print("A live row's before is read once, when the plan is frozen: fium done --start.")
+    for c, (m, where) in broke.items() if unmeasured or no_base else ():
+        print(f"`{short(c)}` exited {m['code']}{where}: {m['stderr'] or 'nothing on stderr'}")
     if still_open:
         print(f"Blocked, not measured: {', '.join(still_open)}. Measure it with a Run command once something can.")
     if unseen:
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
-              f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>". '
-              "Or the user says it needn't.")
-    return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending, "unmeasured": unmeasured, "asks": asks,
-            "other_model": other_model, "failed": failed, "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "tree": after}
+              f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>".')
+    return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending,
+            "unmeasured": unmeasured, "unshown": unshown, "judge": edits, "dropped": dropped, "needs": needs, "other_model": other_model, "failed": failed,
+            "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "tree": after, "changed": bool(now_change or git(repo, "diff", "--name-only", sha).stdout)}

@@ -5,7 +5,7 @@ from pathlib import Path
 
 # fium done's word that a change isn't done yet, and the calls that land one anyway.
 NOT_DONE = re.compile(r"^(Not done|Not measured yet|Couldn't measure|Not checked by hand|Dropped from How we know)|got worse past its margin|"
-                      r"no number shows|It isn't done", re.M)
+                      r"no number shows|It isn't done|^Your move: |^Only the user's decisions are left", re.M)
 # A push, a merge of something other than the base, or gh's merge: a commit alone is how a fix gets measured again (K2).
 # A tool that merges a pull request lands one too, unless it turns auto-merge off.
 MERGES = re.compile(r"(?:set_auto_merge|merge|merge_pull_request)$")

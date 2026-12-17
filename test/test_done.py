@@ -104,7 +104,7 @@ json.dump(run, open("run.json", "w"))
         flag = self.d / "live-ran"
         flag.unlink()
         code, out = self.bare("--skip-live")
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("data size (live skipped)", out)
         self.assertIn("answer time", out)
         self.assertFalse(flag.exists())
@@ -113,7 +113,7 @@ json.dump(run, open("run.json", "w"))
         self.bare("--start")
         self.write(**{"m.py": "print(5)  # same number"})
         code, out = self.bare("--costly")
-        self.assertEqual(code, 3, "nobody said what they looked at, so the user decides\n" + out)
+        self.assertEqual(code, 1, "nobody said what they looked at, and looking is the agent's to do\n" + out)
         self.assertIn("by hand: nothing recorded", out, "said under the row's goal")
         self.assertIn('fium done --by-hand "screens checked"', out, "the message names the fix (S1)")
         self.assertNotIn("can merge", out)
@@ -134,7 +134,7 @@ json.dump(run, open("run.json", "w"))
         self.assertEqual(self.bare("--costly", "--by-hand", "screens", "375 and 1440")[0], 0)
         self.write(**{"m.py": "print(5)  # another edit"})
         code, out = self.bare("--costly")
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("before the tree changed: 375 and 1440", out, "the old statement shows, marked stale")
         self.write(**{"m.py": "print(5)  # same number"})
         self.git("checkout", "-q", "-b", "feature"); self.git("commit", "-qam", "edit")
@@ -190,7 +190,7 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("nothing changed in ui/*", out)
         self.write(**{"ui/a.css": "a{color:red}"})
         code, out = self.bare("--costly")
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("nothing recorded", out)
 
     def test_l5_a_row_with_when_runs_only_when_the_change_touches_its_globs(self):
@@ -244,11 +244,11 @@ json.dump(run, open("run.json", "w"))
         self.write(**{"m.py": "print(5)  # same number"})
         self.bare("--costly")
         v = saved_verdict(self.d)
-        self.assertEqual(v["code"], 3)
+        self.assertEqual(v["code"], 1)
         self.assertTrue(any("Not checked by hand" in l for l in v["said"]), v)
         self.bare("--costly", "--by-hand", "screens", "looked")
         self.assertEqual(saved_verdict(self.d)["code"], 0)
-        self.assertEqual([x["code"] for x in saved_verdict(self.d)["past"]], [3], "the verdict a push went in on stays readable")
+        self.assertEqual([x["code"] for x in saved_verdict(self.d)["past"]], [1], "the verdict a push went in on stays readable")
 
     def test_a_branch_is_measured_against_where_it_left_main_on_every_row(self):
         self.git("checkout", "-q", "-b", "feature")
@@ -365,15 +365,16 @@ json.dump(run, open("run.json", "w"))
         for printed, why in [("print('up: none yet')", "printed no number"), ("raise SystemExit(1)", "fails")]:
             self.write(**{"GOALS.md": GOALS.replace('live: `cat d.txt`', f'live: `python3 -c "{printed}"`')})
             code, out = self.done("--costly")
-            self.assertEqual(code, 3, out)
+            self.assertEqual(code, 1, out)
             self.assertIn(f"Couldn't measure: data size (live: {why})", out)
 
     def test_a_live_row_is_held_to_the_before_read_when_the_plan_was_frozen(self):
         # Live state has no base commit to read it at, so its before is read once, when the plan is frozen.
+        self.write(**{"m.py": "print(5)  # same number"})
         code, out = self.done("--costly")
-        self.assertEqual(code, 3, out)
-        self.assertIn("Couldn't measure: data size (live: no before)", out)
-        self.assertIn("fium done --start", out, "says how to get a before")
+        self.assertEqual(code, 0, "a before nobody can read any more is said, never held\n" + out)
+        self.assertIn("Nothing to compare with: data size (live: no before)", out)
+        self.assertIn("fium done --start", out, "says how to get a before next time")
         code, out = self.done("--start")
         self.assertEqual(code, 0, out)
         self.assertIn("data size: 42", out, "shows what it read")
@@ -405,7 +406,7 @@ json.dump(run, open("run.json", "w"))
         self.done("--start")
         self.write(**{"d.txt": "42\n"})
         code, out = self.done("--costly")
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 0, out)
         self.assertIn("data size (live: no before)", out)
 
     def test_a_cached_base_is_read_again_by_todays_rules_and_a_new_metric_shows(self):
@@ -428,18 +429,19 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("Couldn't measure: tests pass (fails before and after)", out)
         self.write(**{"GOALS.md": GOALS.replace("| 5 | tokens per task |", "| 2 | tests again | t.py | `python3 t.py` |\n| 5 | tokens per task |")})
         self.assertIn("tests again (fails before and after)", self.done("--costly")[1], "every row that runs it is named")
-        self.assertEqual(code, 3, "failing before doesn't make it fine now")
+        self.assertEqual(code, 1, "failing before doesn't make it fine now, and the project is the agent's to fix")
         self.write(**{"t.py": "pass"})
         code, out = self.done("--costly")
         self.assertIn("ok now, failed at the base", out, "the failed base wasn't cached as if it were fine, nor skipped")
-        self.assertIn("Couldn't measure: tests pass (failed at the base)", out)
-        self.assertEqual(code, 3)
+        self.assertIn("Nothing to compare with: tests pass (failed at the base)", out)
+        self.assertNotIn("Couldn't measure", out, "a command the change fixed is never held for how it was")
+        self.assertNotEqual(code, 1, out)
 
     def test_a_command_that_couldnt_measure_says_how_it_failed(self):
         self.write(**{"t.py": "import sys; print('working'); sys.exit('no fixtures at the base')"}); self.git("commit", "-qam", "broken base")
         self.write(**{"t.py": "pass"})
         out = self.done("--costly")[1]
-        self.assertIn("Couldn't measure: tests pass (failed at the base)", out)
+        self.assertIn("Nothing to compare with: tests pass (failed at the base)", out)
         self.assertIn("`python3 t.py` exited 1 at the base: no fixtures at the base", out)
         self.write(**{"t.py": "import sys; sys.exit(3)"})
         self.assertIn("`python3 t.py` exited 3: nothing on stderr", self.done("--costly")[1])
@@ -688,6 +690,89 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("broke or crossed a limit", out.split("fix_first:")[1])
         self.assertIn("answer time: 5 -> 7", self.done("--costly")[1], "the change still measures from where it started")
 
+    def test_k3_the_exit_code_says_whose_move_it_is(self):
+        from done import HOLDS, whose_move
+        none = {k: [] for k, _, _ in HOLDS}
+        self.assertEqual(whose_move(none), 0)
+        for k, _, whose in HOLDS:
+            self.assertEqual(whose_move({**none, k: ["x"]}), {"agent": 1, "user": 3}[whose], k)
+        self.assertEqual(whose_move({**none, "grew": ["x"], "unseen": ["y"]}), 1, "the user isn't asked while the agent still has work")
+
+    def test_k3_the_agent_is_told_to_keep_going_and_the_user_is_asked_once(self):
+        self.bare("--start")
+        self.write(**{"m.py": "print(7)"})
+        code, out = self.bare("--costly")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Your move: screens checked (not checked by hand). Keep going", out)
+        self.assertNotIn("--ok", out, "nothing to ask yet")
+        self.assertNotIn("the user says it needn't", out)
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("Only the user's decisions are left. Ask them once, all together: answer time (got worse past its margin)", out)
+
+    def test_k3_a_yes_never_covers_a_row_nobody_looked_at(self):
+        self.bare("--start")
+        self.write(**{"m.py": "print(5)  # same number"})
+        code, out = self.bare("--costly", "--ok", "Sí, OK")
+        self.assertEqual(code, 1, out)
+        self.assertIn("fix_first: screens checked (not checked by hand)", out)
+
+    def test_k3_what_the_user_agreed_to_is_asked_again_only_once_it_changes(self):
+        (self.d / "bench").mkdir()
+        self.write(**{"bench/m.py": "print(5)"}); self.git("add", "."); self.git("commit", "-qm", "bench")
+        self.bare("--start")
+        self.git("checkout", "-qb", "ch")
+        self.write(**{"GOALS.md": GOALS.replace("`python3 m.py`", "`python3 ./m.py`").replace("| 6 | log lines | `l.py` | `python3 l.py \\| cat` |\n", "")})
+        self.assertEqual(self.done()[0], 3)
+        code, out = self.done("--ok", "ok all")
+        self.assertEqual(code, 0, out)
+        code, out = self.done()
+        self.assertEqual(code, 0, "the edited command, the dropped row and the eval not run were all agreed\n" + out)
+        self.write(**{"GOALS.md": (self.d / "GOALS.md").read_text().replace("`python3 ./m.py`", "`echo 5`")})
+        code, out = self.done()
+        self.assertEqual(code, 3, "another command is another question\n" + out)
+        self.assertNotIn("Dropped from", out)
+
+    def test_k3_what_only_the_user_can_give_is_their_move(self):
+        self.bare("--start", "--expect", "pays for real", "test -f ok.txt")
+        self.write(**{"m.py": "print(5)  # same number"})
+        code, out = self.done("--costly", "--needs", "pays for real", "the bank's API key")
+        self.assertEqual(code, 3, out)
+        self.assertIn("pays for real: the bank's API key (waits on something only the user can give)", out)
+        self.assertEqual(self.done("--costly")[0], 3, "it's kept for this change")
+        self.write(**{"ok.txt": "x"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 0, "once it's met nothing is needed\n" + out)
+        code, out = self.done("--needs", "no such thing", "x")
+        self.assertIn("no_such_item:", out)
+        self.assertIn("pays for real", out, "it lists what can be named")
+
+    def test_k3_a_needed_thing_never_covers_what_broke(self):
+        self.bare("--start")
+        self.write(**{"t.py": "raise SystemExit(1)"})
+        self.assertEqual(self.done("--costly", "--needs", "tests pass", "a new laptop")[0], 1)
+
+    def test_k3_a_clean_tree_where_the_change_starts_has_nothing_to_judge(self):
+        from done import saved_verdict
+        self.bare("--start")
+        self.write(**{"m.py": "print(4)"}); self.git("commit", "-qam", "faster")
+        self.assertEqual(self.done("--costly")[0], 0)
+        code, out = self.done("--costly")
+        self.assertEqual(code, 1, out)
+        self.assertIn("nothing_to_judge:", out)
+        self.assertNotIn("It can merge", out)
+        self.assertEqual(saved_verdict(self.d)["code"], 0, "the verdict the change landed on stays")
+
+    def test_w1_a_contract_agreed_late_still_refuses_a_test_the_start_passes(self):
+        self.write(**{"m.py": "print(4)", "new.py": APP}); (self.d / "test").mkdir()
+        self.write(**{"test/test_new.py": "import sys; sys.path.insert(0, '.')\nimport new\n", "test/test_old.py": "import m\n"})
+        code, out = self.bare("--start", "--expect", "old", "PYTHONPATH=. python3 test/test_old.py")
+        self.assertEqual(code, 1, "it passes on the code the change started from\n" + out)
+        self.assertIn("already_passes:", out)
+        code, out = self.bare("--start", "--expect", "new", "python3 test/test_new.py")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.copies(), [])
+
     def test_k3_an_ok_needs_the_users_words(self):
         code, out = self.done("--ok", " ")
         self.assertNotEqual(code, 0, out)
@@ -764,23 +849,35 @@ json.dump(run, open("run.json", "w"))
         self.write(**{"m.py": "print(7)"})
         code, out = self.done("--costly")
         self.assertEqual(code, 3, out)
-        self.assertIn("fium done --accept 'answer time' 7", out, "the exact command to run once the user agrees")
-        code, out = self.done("--costly", "--accept", "answer time", "8")
-        self.assertEqual(code, 0, out)
-        self.assertIn("accepted  answer time: 5 -> 7 (the user let it reach 8)", out)
-        self.assertEqual(self.done("--costly")[0], 0, "it stays accepted for this base")
+        self.assertIn('fium done --ok "<their words>"', out, "the exact command to run once the user agrees")
+        self.git("checkout", "-qb", "ch"); self.git("commit", "-qam", "slower")
+        self.assertEqual(self.done("--costly", "--ok", "fine, 7")[0], 0)
+        code, out = self.done("--costly")
+        self.assertEqual(code, 0, "what the user agreed to isn't asked again for this change\n" + out)
+        self.assertIn("accepted  answer time: 5 -> 7 (the user let it reach 7)", out)
         self.write(**{"m.py": "print(9)"})
         code, out = self.done("--costly")
         self.assertEqual(code, 3, "past what the user let it reach, it grew again\n" + out)
         self.assertIn("answer time got worse past its margin", out)
 
-    def test_an_accepted_number_never_covers_a_hard_cap_or_a_limit(self):
+    def test_a_number_let_grow_before_ok_kept_them_still_counts(self):
+        # A change in flight when fium done --accept went keeps what its user agreed to.
+        from compare import runs_dir
+        self.bare("--start")
+        self.write(**{"m.py": "print(7)"})
+        sha = self.git("rev-parse", "HEAD").strip()
+        (runs_dir(self.d.resolve()) / f"done-{sha}.accept.json").write_text(json.dumps({"answer time": 8}))
+        code, out = self.done("--costly")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the user let it reach 8", out)
+
+    def test_the_users_ok_never_covers_a_hard_cap(self):
         self.base(**{"GOALS.md": GOALS.replace("answer*=ask", "answer*=hard")})
         self.bare("--start")
         self.write(**{"m.py": "print(7)"})
-        code, out = self.done("--costly", "--accept", "answer time", "8")
+        code, out = self.done("--costly", "--ok", "fine")
         self.assertEqual(code, 1, out)
-        self.assertNotIn("accepted", out)
+        self.assertIn("fix_first: answer time", out)
 
     def test_a_change_is_held_to_the_bases_caps_and_commands_not_ones_it_wrote(self):
         self.bare("--start")
@@ -892,13 +989,13 @@ json.dump(run, open("run.json", "w"))
     def test_last_reprints_the_saved_verdict_without_measuring(self):
         self.write(**{".gitignore": "d.txt\nn.txt\n", "t.py": "open('n.txt', 'a').write('x')", "m.py": "print(7)"})
         code, out = self.bare("--costly")
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         again, said = self.bare("--last")
         self.assertEqual((again, said), (code, out), "the same lines and exit code")
         self.assertEqual(len((self.d / "n.txt").read_text()), 1, "nothing ran")
         self.write(**{"m.py": "print(8)"})
         code, out = self.bare("--last")
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("stale_verdict:", out, "a tree that changed since is said to")
 
     def test_last_reprints_a_verdict_that_can_merge_whole(self):
@@ -913,7 +1010,7 @@ json.dump(run, open("run.json", "w"))
         self.assertEqual((code, v["code"], v["holds"]), (0, 0, []), "nothing changed: it can merge")
         self.write(**{"m.py": "print(5)  # same number"})
         code, v = self.json("--costly")
-        self.assertEqual((code, v["code"]), (3, 3), "nobody looked at the screens, so the user decides")
+        self.assertEqual((code, v["code"]), (1, 1), "nobody looked at the screens yet")
         self.write(**{"t.py": "raise SystemExit(1)"})
         code, v = self.json("--costly", "--by-hand", "screens", "looked")
         self.assertEqual((code, v["code"]), (1, 1), "a test command that fails now broke")
@@ -924,7 +1021,7 @@ json.dump(run, open("run.json", "w"))
         code, v = self.json("--by-hand", "screens", "looked")
         self.assertEqual(code, 3, v)
         self.assertEqual({(h["state"], h["goal"], h["row"], h["whose"]) for h in v["holds"]},
-                         {("got worse past its margin", "Fast", "answer time", "user"), ("costly, not run", "Few tokens", "tokens per task", "agent")})
+                         {("got worse past its margin", "Fast", "answer time", "user"), ("costly, not run", "Few tokens", "tokens per task", "user")})
         worse = next(h for h in v["holds"] if h["row"] == "answer time")
         self.assertEqual((worse["base"], worse["run"], worse["cap"]), (5, 7, "ask"), "before, after and the cap it was held to")
 
@@ -947,7 +1044,7 @@ json.dump(run, open("run.json", "w"))
         prose = timeless(self.bare("--costly")[1])
         said = saved_verdict(self.d)["said"]
         r = subprocess.run([sys.executable, str(FIUM), "done", "--costly", "--full", "--json"], capture_output=True, text=True, cwd=self.d)
-        self.assertEqual((r.returncode, r.stderr), (3, ""))
+        self.assertEqual((r.returncode, r.stderr), (1, ""))
         self.assertEqual(len(r.stdout.strip().splitlines()), 1, "one object, none of the prose")
         self.assertEqual(saved_verdict(self.d)["said"], said, "what the turn-end check reads is the same")
         self.assertEqual(timeless(self.bare("--costly")[1]), prose, "without the flag it prints what it printed")
@@ -972,7 +1069,7 @@ class Adds(unittest.TestCase):
 
     def test_k4_code_that_no_number_shows_leaves_the_change_open(self):
         code, out = self.feature(**{"t.py": "print('Ran 12 tests in 0.1s')"})
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("adds 25 lines of code no number shows", out)
         self.assertIn("the way the user does", out, "says what row would show it")
         self.assertIn("each fallback", out)
@@ -984,11 +1081,11 @@ class Adds(unittest.TestCase):
         self.write(**{"app.py": APP, "m.py": "print(4)"})
         self.git("add", "."); self.git("commit", "-qm", "adds")
         code, out = self.done("--costly")
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("no_contract:", out)
         self.assertIn('fium done --start --expect "<R>" "<test>"', out, "the message names the fix")
-        self.bare("--start", "--expect", "app ships", "test -f ok.txt")
-        self.write(**{"ok.txt": "x"})
+        code, out = self.bare("--start", "--expect", "app runs", "python3 app.py")
+        self.assertEqual(code, 0, "its code is written, but its test fails where the change started\n" + out)
         self.assertNotIn("no_contract", self.done("--costly")[1], "a contract agreed at start answers it")
 
     def test_k4_the_row_asked_for_is_the_cheapest_that_reaches_it(self):
@@ -1000,6 +1097,7 @@ class Adds(unittest.TestCase):
         out = self.feature(**{"t.py": "print('Ran 12 tests in 0.1s')"})[1]
         self.assertIn("only when no row can reach it", out, "adding the row is the agent's to do")
         self.assertIn("what the lines do and why nothing can measure them", out, "the question carries its reason")
+        self.assertEqual(self.done("--costly", "--needs", "lines of code", "a printer driver no test can drive")[0], 3, "then it's theirs")
 
     def test_k4_untracked_code_counts(self):
         self.git("checkout", "-q", "-b", "feature")
@@ -1037,7 +1135,7 @@ class Adds(unittest.TestCase):
 
     def test_k4_a_new_row_that_reads_no_number_measures_nothing(self):
         code, out = self.feature(GOALS.replace("| 5 | tokens per task |", ROW.format(run="`python3 -c \"print('ok')\"`")))
-        self.assertEqual(code, 3, out)
+        self.assertEqual(code, 1, out)
         self.assertIn("Couldn't measure: picks delivered (new row printed no number)", out)
 
     def test_k4_a_new_row_that_fails_blocks(self):

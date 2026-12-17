@@ -39,7 +39,7 @@ def main():
     pc.add_argument("--repo", help="repo whose kept runs a commit base names (default: the current directory's)")
     pc.add_argument("--json", action="store_true")
     dn = sub.add_parser("done", help="can this change merge? every How we know row, where it left the base branch and now",
-                        epilog="exit 0: merge; 1: something broke or crossed a limit; 3: something grew or a by-hand row has nothing recorded, the user decides (--ok records their word)")
+                        epilog="exit 0: land it; 1: the agent still has work, which no OK clears; 3: only the user's decisions are left, asked once (--ok records their word)")
     dn.add_argument("--base", help="branch it merges into (default: main, else master)")
     dn.add_argument("--costly", action="store_true", help="also run the costly: rows (agent evals), at the base and here")
     dn.add_argument("--skip-live", action="store_true", help="leave live rows visibly unmeasured without running them")
@@ -53,10 +53,10 @@ def main():
                     help="what you looked at for a row checked by hand: words from its metric, then each case and what it shows now")
     dn.add_argument("--full", action="store_true", help="show every row and number, the unchanged ones too")
     dn.add_argument("--last", action="store_true", help="print the last verdict for this checkout again, without measuring")
-    dn.add_argument("--accept", nargs=2, action="append", metavar=("METRIC", "VALUE"),
-                    help="on the user's word: METRIC may reach VALUE for this change; it holds again past that. Never a limit or a hard cap")
+    dn.add_argument("--needs", nargs=2, action="append", metavar=("ITEM", "WHAT"),
+                    help="a result or row that waits on a credential, a device or a fact only the user has: it becomes theirs to settle. Never what broke")
     dn.add_argument("--ok", metavar="WORDS",
-                    help="the user's OK on what's left for them to decide, in their words: kept in the verdict, and the change can merge. "
+                    help="the user's OK on what's left for them to decide, in their words: kept for this change, which can merge. "
                          "Refused while something the agent must fix still holds")
     ns = sub.add_parser("noise", help="write noise.json for compare --noise from an A/A run, to stdout")
     ns.add_argument("base"); ns.add_argument("run")
