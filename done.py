@@ -272,7 +272,7 @@ def with_old(repo, old):
 
 
 # bench/ files that set how a project is judged, not benches a row runs: an edit to one is always the user's to OK.
-SETS = {f"bench/{n}" for n in ("judge", "inert", "checks", "affects.json", "learn.json")}
+SETS = {f"bench/{n}" for n in ("judge", "inert", "checks", "improve", "affects.json", "learn.json")}
 
 
 def judge_edits(repo, sha, rows, cmds, fixed, agreed_to):
@@ -518,6 +518,11 @@ def done_main(a):
             f"{branch}, name the one before them: fium done --base <commit>")
         a.json and print(json.dumps({"code": 1, "base": sha, "holds": holds(res), "rows": res["rows"]}))
         sys.exit(1)
+    if res["improve"] and not git(repo, "status", "--porcelain").stdout.strip() and not any(res[k] for k, _, w in HOLDS if w == "agent" and k != "unimproved"):
+        # Where the feature first worked: what fium try measures an improvement from.
+        f = contract_file(repo, sha)
+        had = json.loads(f.read_text()) if f.exists() else {}
+        had and not had.get("worked") and f.write_text(json.dumps({**had, "worked": git(repo, "rev-parse", "HEAD").stdout.strip()}))
     left = lambda whose: "; ".join(dict.fromkeys(f"{h['what']} ({h['state']})" for h in holds(res) if h["whose"] == whose))
     if code and a.ok:
         # The user's OK settles what only they decide (K3), never what the agent must fix.
@@ -545,9 +550,21 @@ def done_main(a):
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
 HOLDS = [("unmet", "result not met", "agent"), ("uncontracted", "adds code with no contract", "agent"), ("blocked", "broke or crossed a limit", "agent"), ("other_model", "ran on another model at the base", "agent"),
          ("hard", "got worse, held hard", "agent"), ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("unshown", "adds code no number shows", "agent"),
-         ("unbuilt", "marked blocked, not built", "agent"),
+         ("unbuilt", "marked blocked, not built", "agent"), ("unimproved", "not better than before", "agent"),
          ("grew", "got worse past its margin", "user"), ("pending", "costly, not run", "user"), ("judge", "edits what judges it", "user"), ("dropped", "dropped from How we know", "user"),
          ("needs", "waits on something only the user can give", "user")]
+
+
+# Where bench/improve asks for it: how far a number has to move to count as better, and the measured tries that miss
+# before it's the user's to settle.
+IMPROVES, TRIES = 0.01, 3
+
+
+def misses(repo, sha):
+    # The ideas fium try measured for this change and dropped.
+    log = runs_dir(repo) / "tries.jsonl"
+    rows = [json.loads(l) for l in log.read_text().splitlines() if l.strip()] if log.exists() else []
+    return [r["idea"] for r in rows if r.get("change") == f"{sha}-{checkout(repo)}" and r["status"] in ("discard", "crash")]
 
 
 def whose_move(res):
@@ -644,6 +661,8 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     # Each edit to what judges, with a stamp of what it left: agreed to once, it's asked again only when it changes.
     yes = agreed(repo, sha)[1]
     stamp = lambda e: hashlib.sha256((e + ((repo / e).read_text(errors="ignore") if (repo / e).is_file() else "")).encode()).hexdigest()[:16]
+    # Held to what the project asked for before the change, like its caps.
+    improve = not git(repo, "cat-file", "-e", f"{sha}:bench/improve").returncode
     redo = [c for c in cmds if c not in costly and c not in live and c not in fresh]
     swapped, judge_ask = judge_edits(repo, sha, rows, redo, {c for c in costly | live if c}, [e for e in changed_files(repo, sha) if stamp(e) in yes["judge"]])
     # An edited judge never judges its own change: the rows run in a copy of this tree with it as the change found it, and
@@ -660,11 +679,12 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         have = {**at_base(repo, sha, at, costly, now, lambda c, x: c in costly and noisy(c, x)), **read}
         raw = {c: now.get(c) or reused.get(c) or execute(c, work if c in redo else repo)
                for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
-        # A timing is judged against the kept base first. Only one that reads worse or too close to call has the base timed
+        # A timing is judged against the kept base first. Only one that reads worse or too close to call, or better where
+        # that's what the change has to show, has the base timed
         # again, with now right after it, so the load both see is the same: a machine's load drifts over a day.
         def off(c):
             b, h = measure(have[c], label[c]), measure(raw[c], label[c])
-            return any(judge(n, b["metrics"][n], h["metrics"].get(n), rel(n), None)["verdict"] in ("worse", "inconclusive")
+            return any(judge(n, b["metrics"][n], h["metrics"].get(n), rel(n), None)["verdict"] in ("worse", "inconclusive", *(["better"] if improve else []))
                        for n in noisy(c, have[c]) if n in h["metrics"])
         again = [c for c in at if c in have and c not in now and not have[c].get("confirmed") and have[c]["code"] == 0 and raw[c]["code"] == 0 and off(c)]
         if again:
@@ -700,7 +720,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     items = contract.get("items", [])
     if items:
         print("What this change set out to do")
-    unmet, results = [], {}
+    unmet, results, needs = [], {}, []
     for i in items:
         # A command a row ran here already says the same thing again.
         x = results[i["what"]] = edited.get(i["cmd"]) or raw.get(i["cmd"]) or execute(i["cmd"], repo)
@@ -902,6 +922,19 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     if uncontracted:
         print(f"no_contract: this change adds {added} lines of code and no contract says what they're for. Agree the plan's results "
               'with the user, each with a test that fails now, then: fium done --start --expect "<R>" "<test>" --left-out "<what it leaves out or simulates, or none>"')
+    # A feature leaves the project better than it found it: an existing number better, and none slower or of lower quality.
+    unimproved = []
+    if improve and need_contract and added >= ADDS and items and not unmet:
+        slower = [n for n in hard + grew if verdicts[n]["kind"] in ("time", "quality")]
+        better = [n for n, v in verdicts.items() if v["verdict"] == "better" and n != "tests passing" and abs(v["run"] - v["base"]) >= IMPROVES * abs(v["base"])]
+        tried = misses(repo, sha)
+        unimproved = [f"{', '.join(slower)} got worse"] if slower else [] if better else ["no number that was there improved"]
+        if unimproved and len(tried) >= TRIES:
+            unimproved = []
+            needs.append(f"better than before, which three measured tries missed: {'; '.join(tried[-TRIES:])}")
+        elif unimproved:
+            print(f"Not better than before: {unimproved[0]}. Commit what works, then make one better: fium try \"<idea>\" --target <metric>. "
+                  f"{len(tried)} of {TRIES} measured tries missed so far.")
     now, runs = {r["metric"] for r in rows}, {r["cmd"] for r in rows}
     dropped = list(dict.fromkeys(r["metric"] for r in then if r["metric"] not in now and r["cmd"] not in runs and r["metric"] not in yes["dropped"]))
     if dropped:
@@ -940,13 +973,12 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     if edits:
         print(f"This change edits what judges it: {'; '.join(edits)}. The user OKs it, or put it back.")
     # What waits on something only the user can give is their move; what broke never is.
-    needs = []
     for held in (unmet, pending, unmeasured, unseen, unshown, unbuilt):
         for item, what in yes["needs"].items():
             for x in [x for x in held if x == item or x.startswith(item + " (") or held is unshown and item == LINES]:
                 held.remove(x)
-                needs += [] if f"{item}: {what}" in yes["given"] else [f"{item}: {what}"]
-    needs = list(dict.fromkeys(needs))
+                needs.append(f"{item}: {what}")
+    needs = [n for n in dict.fromkeys(needs) if n not in yes["given"]]
     if unbuilt:
         print(f"Marked blocked, not built: {', '.join(unbuilt)}. Build and measure it. Only one waiting on a credential, a device or a fact the user "
               'alone has may stay blocked: fium done --needs "<row>" "<what>"')
@@ -966,5 +998,5 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>".')
     return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending,
-            "unmeasured": unmeasured, "unshown": unshown, "unbuilt": unbuilt, "judge": edits, "dropped": dropped, "needs": needs, "other_model": other_model, "failed": failed,
+            "unmeasured": unmeasured, "unshown": unshown, "unbuilt": unbuilt, "unimproved": unimproved, "improve": improve, "judge": edits, "dropped": dropped, "needs": needs, "other_model": other_model, "failed": failed,
             "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "tree": after, "changed": bool(now_change or git(repo, "diff", "--name-only", sha).stdout)}

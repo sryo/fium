@@ -92,7 +92,8 @@ def main():
     a = ap.parse_args()
     # Stamp first, so the run names the code it measured (K1).
     commit, dirty = git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
-    limits = {"untested_checks": 0, "unnamed_rules": 0}
+    # The sizes stop about a tenth above where they stood on 2026-12-17: past it a change pays back before it lands.
+    limits = {"untested_checks": 0, "unnamed_rules": 0, "loc": 3100, "read_bytes": 20000}
     runs = Path(os.environ.get("FIUM_HOME") or "~/.fium").expanduser() / "runs" / "fium"
     out = Path(a.out) if a.out else runs / f"{commit[:12]}{'-dirty' if dirty else ''}.json"
     out.parent.mkdir(parents=True, exist_ok=True)

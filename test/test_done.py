@@ -1168,6 +1168,7 @@ ROW = "| 2 | picks delivered | `app.py` | {run} |\n| 5 | tokens per task |"
 class Adds(unittest.TestCase):
     # K4: a change that adds code needs a better number, or a new row that runs what it adds the way the user does.
     setUp, tearDown, git, write, done, bare, compact = Done.setUp, Done.tearDown, Done.git, Done.write, Done.done, Done.bare, Done.compact
+    base = Done.base
 
     def feature(self, goals=None, **files):
         self.done("--start", "--expect", "app runs", "python3 app.py")
@@ -1213,6 +1214,50 @@ class Adds(unittest.TestCase):
         self.write(**{"app.py": APP})
         code, out = self.done("--costly")
         self.assertIn("adds 25 lines of code", out, "a new file not yet added is still code the change adds")
+
+    def better(self, **files):
+        # A project that asks each feature to leave it better than before: bench/improve, there before the change.
+        (self.d / "bench").mkdir(); self.write(**{"bench/improve": "", ".gitignore": "d.txt\nrun.json\n"})
+        self.git("add", "."); self.git("commit", "-qm", "improve")
+        return self.feature(GOALS.replace("| 5 | tokens per task |", ROW.format(run="`python3 app.py`")), **files)
+
+    def test_k4_a_feature_leaves_the_project_better_where_it_asks_for_it(self):
+        code, out = self.better()
+        self.assertEqual(code, 1, "a new number shows the feature, and nothing that was there got better\n" + out)
+        self.assertIn("Not better than before: no number that was there improved.", out)
+        self.assertIn('fium try "<idea>" --target <metric>', out, "what to do next")
+        self.assertEqual(self.done("--costly", "--ok", "fine")[0], 1, "it's the agent's to do")
+        self.write(**{"l.py": "print(90)"}); self.git("commit", "-qam", "fewer lines")
+        self.assertEqual(self.done("--costly")[0], 0)
+
+    def test_k4_a_crumb_isnt_better(self):
+        self.base(**{"l.py": "print(1000)"})
+        code, out = self.better(**{"l.py": "print(999)"})
+        self.assertEqual(code, 1, out)
+
+    def test_k4_better_elsewhere_never_pays_for_slower_or_lower_quality(self):
+        code, out = self.better(**{"l.py": "print(90)", "m.py": "print(9)"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("Not better than before: answer time got worse.", out)
+
+    def test_k4_three_measured_tries_that_failed_make_it_the_users(self):
+        self.better()
+        tries = lambda *a: subprocess.run([sys.executable, str(FIUM), "try", *a], capture_output=True, text=True, cwd=self.d)
+        for i in range(3):
+            tries("not measured", "--record", "discard")
+        self.assertEqual(self.done("--costly")[0], 1, "a miss written down without measuring isn't a try")
+        for i in range(3):
+            self.write(**{"app.py": APP + f"# {i}\n"}); self.git("commit", "-qam", f"idea {i}")
+            r = tries(f"idea {i}", "--target", "log lines")
+            self.assertIn("discard", r.stdout, r.stdout + r.stderr)
+            self.git("reset", "-q", "--hard", "HEAD~1")
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("three measured tries", out)
+
+    def test_k4_a_project_that_doesnt_ask_for_it_isnt_held(self):
+        code, out = self.feature(GOALS.replace("| 5 | tokens per task |", ROW.format(run="`python3 app.py`")))
+        self.assertEqual(code, 0, out)
 
     def test_k4_a_small_change_isnt_asked(self):
         code, out = self.feature(**{"app.py": "print(1)\n"})

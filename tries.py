@@ -74,15 +74,26 @@ def outcome(res, target, cut=False):
     return "discard", "nothing got better" + (f" ({target} is {vs[target]['verdict']})" if target in vs else "")
 
 
-def attempt(repo, a, base, branch, anchor, changes):
+def improving(repo, branch):
+    # A feature that already works (done's bench/improve), as (its change, the commit it first worked at), else None.
+    sha = done_module.change_base(repo, branch)
+    f = done_module.contract_file(repo, sha)
+    worked = json.loads(f.read_text()).get("worked") if f.exists() else None
+    return (f"{sha}-{done_module.checkout(repo)}", worked) if worked and not git(repo, "merge-base", "--is-ancestor", worked, "HEAD").returncode else None
+
+
+def attempt(repo, a, base, branch, anchor, changes, feature=None):
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     if head == base:
         sys.exit("no_attempt: HEAD is the last keep; commit the attempt first (`git commit -am \"<what it tries>\"`), then fium try again")
     size = lambda rev, f: int(git(repo, "cat-file", "-s", f"{rev}:{f}").stdout.strip() or 0)
     cut = sum(size("HEAD", f) - size(base, f) for _, f in changes) < 0
     res = done(repo, base, branch, a.costly)
+    if feature:
+        # fium done still holds the whole change for what's looked at by hand or costly; an idea for it isn't parked on them.
+        res.update(unseen=[], pending=[])
     status, reason = outcome(res, a.target, cut)
-    if status == "keep" and anchor != base:
+    if status == "keep" and anchor != base and not feature:
         # Small rises that each pass against the last keep can't add up: the branch is held to where it left main too.
         since = done(repo, anchor, branch, print=lambda *_: None)
         if since["blocked"] or since["hard"] or since["grew"]:
@@ -90,7 +101,7 @@ def attempt(repo, a, base, branch, anchor, changes):
     if status == "keep" and res["raw"]:
         # An agent eval's lucky run is how a keep gets picked, so the numbers logged come from fresh reps.
         status = "confirm"
-    row = record(repo, a.idea, status, reason, target=a.target, base=base, cut=cut)
+    row = record(repo, a.idea, status, reason, target=a.target, base=base, cut=cut, **({"change": feature[0]} if feature else {}))
     print(f"{row['idea']}: {reason}")
     if status == "confirm":
         print("Measure it again before it counts: fium try --confirm --costly")
@@ -129,7 +140,10 @@ def try_main(a):
     branch = base_branch(repo)
     anchor = git(repo, "merge-base", branch, "HEAD").stdout.strip()
     keeps = [r["commit"] for r in rows if r["status"] == "keep"]
+    feature = improving(repo, branch)
     base = keeps[-1] if keeps else anchor
+    if feature and not (keeps and not git(repo, "merge-base", "--is-ancestor", feature[1], keeps[-1]).returncode):
+        base = feature[1]
     # Check the same diff we measure, even before this branch has its first keep.
     diff = git(repo, "diff", "--name-status", "-z", "--no-renames", base)
     if not base or diff.returncode:
@@ -143,7 +157,7 @@ def try_main(a):
     if a.confirm:
         return confirm(repo, rows, a)
     if a.idea and not a.record:
-        return attempt(repo, a, base, branch, anchor, changes)
+        return attempt(repo, a, base, branch, anchor, changes, feature)
     if a.record == "keep":
         sys.exit(f'keep_unmeasured: a keep is what a measured try finds, never a record. Commit the attempt, then: fium try "{a.idea or "<idea>"}". '
                  f"With no keep yet, an attempt is judged against where this branch left {branch}.")
