@@ -169,6 +169,16 @@ json.dump(run, open("run.json", "w"))
         self.assertEqual(code, 1, out)
         self.assertIn("screens checked", out, "it lists the rows checked by hand")
 
+    def test_w6_a_commit_that_only_touches_tests_keeps_what_was_looked_at(self):
+        self.bare("--start")
+        self.write(**{"m.py": "print(5)  # same number"})
+        self.assertEqual(self.bare("--costly", "--by-hand", "screens", "375 and 1440")[0], 0)
+        (self.d / "test").mkdir(); self.write(**{"test/test_m.py": "pass\n"})
+        self.git("checkout", "-qb", "ch"); self.git("add", "m.py", "test"); self.git("commit", "-qm", "a test")
+        code, out = self.bare("--costly")
+        self.assertEqual(code, 0, "a test shows nobody anything new\n" + out)
+        self.assertNotIn("before the tree changed", out)
+
     def test_w6_a_by_hand_row_waits_only_on_changes_to_the_paths_its_where_names(self):
         self.write(**{"GOALS.md": GOALS.replace("| screens checked | by eye |", "| screens checked | `ui/*` with `npm run dev` |")})
         (self.d / "ui").mkdir(); self.write(**{"ui/a.css": "a{}"})

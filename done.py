@@ -277,15 +277,19 @@ def added_code(repo, sha):
     return n
 
 
+# A test shows nobody anything new, so a change only to tests keeps what was looked at by hand (W6).
+NOT_TESTS = [f":(exclude,glob){g}" for g in ("**/test/**", "**/tests/**", "**/test_*", "**/*_test.*", "**/*.test.*", "**/*.spec.*")]
+
+
 def tree(repo, sha=None):
     # The tree as it stands, read before any row runs and without writing to the repo.
     #   key: HEAD, what's uncommitted or untracked and the repos it links: this tree's last run is read back while it holds;
-    #   change: the change since sha, the same before a commit and after it, None when nothing changed. Code not yet
+    #   change: the change since sha, tests aside, the same before a commit and after it, None when nothing changed. Code not yet
     #     added counts; other untracked files don't, since a bench leaves its run files there;
     #   dirty: anything uncommitted or untracked at all.
     untracked = git(repo, "ls-files", "--others", "--exclude-standard").stdout
     new = [f for f in untracked.splitlines() if code(f) and (repo / f).is_file()]
-    diff = git(repo, "diff", sha).stdout + "".join(f + (repo / f).read_text(errors="ignore") for f in new) if sha else ""
+    diff = git(repo, "diff", sha, "--", ".", *NOT_TESTS).stdout + "".join(f + (repo / f).read_text(errors="ignore") for f in new) if sha else ""
     return {"key": tree_key(repo, untracked), "change": hashlib.sha256(diff.encode()).hexdigest()[:16] if diff else None,
             "dirty": bool(git(repo, "status", "--porcelain").stdout.strip())}
 
