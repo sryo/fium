@@ -198,12 +198,16 @@ def contract_file(repo, sha):
     return runs_dir(repo) / f"done-{sha}.contract.json"
 
 
-def agree(repo, sha, expect, print=print):
+def agree(repo, sha, expect, left_out, print=print):
     f = contract_file(repo, sha)
     if f.exists():
         have = json.loads(f.read_text())
         print(f"contract_set: this change's contract was agreed at {have['at']}: {'; '.join(i['what'] for i in have['items'])}. "
               f"Changing it is the user's call: on their word, delete {f} and --start again")
+        return 1
+    retry = "fium done --start " + " ".join(f'--expect "{w}" "{c}"' for w, c in expect)
+    if not left_out:
+        print(f"no_left_out: say what this plan leaves out or simulates, as the user was told: {retry} --left-out \"<what>\" for each, or --left-out none")
         return 1
     # Each test runs once before any code is written (W2): one that already passes can't show the new behaviour. Any
     # failure counts as red, an import of code not written yet included.
@@ -212,12 +216,12 @@ def agree(repo, sha, expect, print=print):
         # Agreed once its code is written: the test still has to fail on the code the change started from.
         green = passing_at_start(repo, sha, green)
     if green:
-        retry = " ".join(f'--expect "{w}" "{c}"' for w, c in expect)
         print(f"already_passes: {'; '.join(f'`{c}` ({w})' for w, c in green)} passes before any code is written, so it doesn't "
-              f"test the new behaviour: make it fail first, then: fium done --start {retry}")
+              f"test the new behaviour: make it fail first, then: {retry}")
         return 1
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect],
+                             "left_out": [x for x in left_out if x.lower() != "none"],
                              # The tests as agreed: one changed later still has to pass as it was.
                              "tests": {t: (repo / t).read_text(errors="ignore") for t in changed_files(repo, sha, TESTS) if (repo / t).is_file()}}))
     save_verdict(repo, None, [], unmet=[w for w, _ in expect], base=sha)
@@ -276,8 +280,8 @@ def judge_edits(repo, sha, rows, cmds, fixed, agreed_to):
     return [f for f in changed if f not in ask], ask
 
 
-def start(repo, sha, expect=(), print=print):
-    if expect and agree(repo, sha, expect, print):
+def start(repo, sha, expect=(), left_out=(), print=print):
+    if expect and agree(repo, sha, expect, left_out, print):
         return 1
     goals = (repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else ""
     rows = [r for r in how_we_know(goals) if r["kind"] == "live"]
@@ -489,7 +493,7 @@ def done_main(a):
     sha = change_base(repo, branch)
     if a.start:
         pin_base(repo, sha)
-        sys.exit(start(repo, sha, a.expect or ()))
+        sys.exit(start(repo, sha, a.expect or (), a.left_out or ()))
     if a.by_hand:
         look(repo, sha, a.by_hand)
     if a.needs:
@@ -534,6 +538,7 @@ def done_main(a):
 # Each list done returns, as the state it leaves a change in and whose move it is: the agent's to fix, or the user's to decide.
 HOLDS = [("unmet", "result not met", "agent"), ("uncontracted", "adds code with no contract", "agent"), ("blocked", "broke or crossed a limit", "agent"), ("other_model", "ran on another model at the base", "agent"),
          ("hard", "got worse, held hard", "agent"), ("unmeasured", "couldn't measure", "agent"), ("unseen", "not checked by hand", "agent"), ("unshown", "adds code no number shows", "agent"),
+         ("unbuilt", "marked blocked, not built", "agent"),
          ("grew", "got worse past its margin", "user"), ("pending", "costly, not run", "user"), ("judge", "edits what judges it", "user"), ("dropped", "dropped from How we know", "user"),
          ("needs", "waits on something only the user can give", "user")]
 
@@ -695,6 +700,8 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         tail = (x["out"] + x["err"]).strip().splitlines()[-1:] or [""]
         print(f"  {'met' if not x['code'] else 'not met':>9}  {i['what']}" + (f": {tail[0][:80]}" if x["code"] else ""))
         unmet += [i["what"]] if x["code"] else []
+    if "left_out" in contract:
+        print(f"  Left out or simulated, as agreed: {'; '.join(contract['left_out'])}" if contract["left_out"] else "  Left out or simulated: nothing, by the agreed plan")
     # Each row shows under its goal's name from the Goals list, so nobody has to look a number up.
     titles = dict(re.findall(r"^(\d+)\.\s+\*\*(.+?)\.?\*\*", metrics_table(goals)[0], re.M))
     # A number a row moved to a command of its own (L5), or a bare number its command now names in a run file, is the
@@ -720,6 +727,8 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         for name in {**base[c]["metrics"], **here[c]["metrics"]}:
             owner[(c, name)] = ([i for i in users if claims(name, rows[i]["where"])] or
                                 [i for i in users if claims(name, rows[i]["text"])] or users)[0]
+    # A new row that runs a stand-in shows nothing real, unless the plan agreed to simulate something.
+    stand_in = lambda r: not old(r) and re.search(r"\b(dry|stub|fake|mock)\b", f"{r['cmd'] or ''} {r['where']}", re.I)
     blocked, hard, grew, pending, unmeasured, no_base, other_model, failed, verdicts, news, table = [], [], [], [], [], [], [], [], {}, [], []
     broke = {}
     # By default a row shows only when something in it moved or needs doing, and then without its unchanged numbers;
@@ -826,7 +835,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         for name in mine:
             if name not in b["metrics"]:
                 say(f"     {'new':>9}  {name}: {statistics.median(h['metrics'][name]['samples']):g}", "loud")
-                news += [name] if b["ok"] else []
+                news += [name] if b["ok"] and not (stand_in(r) and not contract.get("left_out")) else []
         same = 0
         for name, m in b["metrics"].items():
             if name not in mine:
@@ -885,23 +894,22 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     uncontracted = [f"{added} lines of code"] if need_contract and added >= ADDS and not items else []
     if uncontracted:
         print(f"no_contract: this change adds {added} lines of code and no contract says what they're for. Agree the plan's results "
-              'with the user, each with a test that fails now, then: fium done --start --expect "<R>" "<test>"')
+              'with the user, each with a test that fails now, then: fium done --start --expect "<R>" "<test>" --left-out "<what it leaves out or simulates, or none>"')
     now, runs = {r["metric"] for r in rows}, {r["cmd"] for r in rows}
     dropped = list(dict.fromkeys(r["metric"] for r in then if r["metric"] not in now and r["cmd"] not in runs and r["metric"] not in yes["dropped"]))
     if dropped:
         print(f"Dropped from How we know: {', '.join(dropped)}. A cut nothing measures isn't kept: put it back, or the user says it can go.")
     for r in rows:
-        w = not old(r) and re.search(r"\b(dry|stub|fake)\b", f"{r['cmd'] or ''} {r['where']}", re.I)
+        w = stand_in(r)
         if w:
             print(f"{r['metric']}: its row says {w[1]}, so it doesn't run it the way the user does. Run the real thing, or say why it can't.")
     # What judges a change is out of its reach: a row whose command it edited, the Caps line, or a bench file it changed
     # (bench/judge, else bench/* and the baseline and noise files) is the user's to OK, or the change puts it back.
     edits = [f"{r['metric']} runs `{short(r['cmd'] or r['by_hand'])}`, was `{short(c)}`" for r in rows
              for c in [next((x["cmd"] for x in then if x["metric"] == r["metric"]), None)] if c and c != r["cmd"]]
-    # A blocked row holds nothing (G2), so marking one blocked, or giving it a new reason, is the user's call.
     was_row = lambda r: next((x for x in then if x["metric"] == r["metric"]), {})
-    edits += [f"{r['metric']} is {r['by_hand']}" for r in rows
-              if r["kind"] == "blocked" and not was_row(r).get("cmd") and was_row(r).get("by_hand") != r["by_hand"]]
+    # A row already blocked holds nothing (G2); one this change marks so, or gives a new reason, is work not built.
+    unbuilt = [r["metric"] for r in rows if r["kind"] == "blocked" and was_row(r).get("by_hand") != r["by_hand"]]
     # So is running a row less often: a when-glob list it gained or changed, or a by-hand row waiting on fewer paths.
     edits += [f"{r['metric']} runs only when {', '.join(r['when'])} changes" for r in rows
               if r["when"] and was_row(r) and was_row(r)["when"] != r["when"]]
@@ -926,12 +934,15 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         print(f"This change edits what judges it: {'; '.join(edits)}. The user OKs it, or put it back.")
     # What waits on something only the user can give is their move; what broke never is.
     needs = []
-    for held in (unmet, pending, unmeasured, unseen, unshown):
+    for held in (unmet, pending, unmeasured, unseen, unshown, unbuilt):
         for item, what in yes["needs"].items():
             for x in [x for x in held if x == item or x.startswith(item + " (") or held is unshown and item == LINES]:
                 held.remove(x)
                 needs += [] if f"{item}: {what}" in yes["given"] else [f"{item}: {what}"]
     needs = list(dict.fromkeys(needs))
+    if unbuilt:
+        print(f"Marked blocked, not built: {', '.join(unbuilt)}. Build and measure it. Only one waiting on a credential, a device or a fact the user "
+              'alone has may stay blocked: fium done --needs "<row>" "<what>"')
     if pending and not (blocked or hard):
         print(f"Not measured yet: {', '.join(dict.fromkeys(pending))} (costly). Run them with --costly after stating their cost, or the user says they needn't.")
     if unmeasured:
@@ -948,5 +959,5 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>".')
     return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending,
-            "unmeasured": unmeasured, "unshown": unshown, "judge": edits, "dropped": dropped, "needs": needs, "other_model": other_model, "failed": failed,
+            "unmeasured": unmeasured, "unshown": unshown, "unbuilt": unbuilt, "judge": edits, "dropped": dropped, "needs": needs, "other_model": other_model, "failed": failed,
             "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "tree": after, "changed": bool(now_change or git(repo, "diff", "--name-only", sha).stdout)}

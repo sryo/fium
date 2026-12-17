@@ -34,7 +34,7 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
 
 ## Build a change (W)
 1. Read GOALS.md and the code it touches, then reply once with the plan and the questions (W1).
-2. On yes, write each R's test, then freeze the contract and the live rows' before, in one command with one `--expect` per R (it refuses a test that already passes, and a second `--start`): `fium done --start --expect "<R>" "<test cmd>"`. For a change users see, make the W6 list. Code to green.
+2. On yes, write each R's test, then freeze the contract and the live rows' before, in one command with one `--expect` per R (it refuses a test that already passes, and a second `--start`): `fium done --start --expect "<R>" "<test cmd>"`, plus `--left-out "<what>"` for each thing the user asked for that stays out or simulated, or `--left-out none`. Anything simulated that isn't there is unfinished. For a change users see, make the W6 list. Code to green.
 3. Judge it (below). Report each R, which paths ran for real and the numbers in the user's words (W4). Once it's done, land it (W5).
 
 ## Judge a change

@@ -73,6 +73,8 @@ class Done(unittest.TestCase):
         return self.compact("--full", *args)
 
     def compact(self, *args):
+        # A contract says what it leaves out or simulates; most tests leave out nothing.
+        args += ("--left-out", "none") if "--expect" in args and "--left-out" not in args else ()
         r = subprocess.run([sys.executable, str(FIUM), "done", *args], capture_output=True, text=True, cwd=self.d)
         return r.returncode, r.stdout + r.stderr
 
@@ -633,18 +635,36 @@ json.dump(run, open("run.json", "w"))
         code, out = self.bare("--by-hand", "export", "looked")
         self.assertIn("no_such_row", out, "a blocked row is measured, not looked at")
 
-    def test_g2_only_the_user_lets_a_row_be_blocked(self):
+    def test_g2_a_row_marked_blocked_is_unbuilt_until_it_names_what_only_the_user_has(self):
         self.bare("--start")
-        blocked = GOALS.replace("\nCaps:", "| 3 | export | `demo export` | blocked: needs the vendor's sandbox |\n\nCaps:")
+        blocked = GOALS.replace("\nCaps:", "| 3 | export | `demo export` | blocked: not built yet |\n\nCaps:")
         self.write(**{"GOALS.md": blocked})
         code, out = self.done("--costly")
-        self.assertEqual(code, 3, "a row the change marks blocked waits on the user\n" + out)
-        self.assertIn("edits what judges it: export is blocked: needs the vendor's sandbox", out)
-        self.base(**{"GOALS.md": blocked})
-        self.write(**{"GOALS.md": blocked.replace("needs the vendor's sandbox", "later")})
-        code, out = self.done("--costly")
+        self.assertEqual(code, 1, "unbuilt work is the agent's\n" + out)
+        self.assertIn("Marked blocked, not built: export.", out)
+        self.assertEqual(self.done("--costly", "--ok", "fine")[0], 1)
+        code, out = self.done("--costly", "--needs", "export", "the vendor's sandbox login")
         self.assertEqual(code, 3, out)
-        self.assertIn("export is blocked: later", out, "a new reason is the user's to OK too")
+        self.assertIn("export: the vendor's sandbox login", out)
+        self.assertEqual(self.done("--costly", "--ok", "ok, later")[0], 0)
+        self.base(**{"GOALS.md": blocked}); self.bare("--start")
+        self.write(**{"GOALS.md": blocked.replace("not built yet", "later")})
+        self.assertEqual(self.done("--costly")[0], 1, "a new reason is a new excuse")
+
+    def test_w1_a_contract_says_what_it_leaves_out_or_simulates(self):
+        run = lambda *a: subprocess.run([sys.executable, str(FIUM), "done", "--start", "--expect", "pays", "test -f ok.txt", *a], capture_output=True, text=True, cwd=self.d)
+        r = run()
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue((r.stdout + r.stderr).startswith("no_left_out:"), r.stdout + r.stderr)
+        self.assertIn('fium done --start --expect "pays" "test -f ok.txt" --left-out', r.stdout + r.stderr, "the exact retry")
+        self.assertEqual(run("--left-out", "the bank's payment is simulated", "--left-out", "refunds").returncode, 0)
+        self.write(**{"ok.txt": "x"})
+        self.assertIn("Left out or simulated, as agreed: the bank's payment is simulated; refunds", self.done()[1], "every verdict says it")
+
+    def test_w1_a_contract_that_leaves_nothing_out_says_so_in_every_verdict(self):
+        self.bare("--start", "--expect", "pays", "test -f ok.txt")
+        self.write(**{"ok.txt": "x"})
+        self.assertIn("Left out or simulated: nothing, by the agreed plan", self.done()[1])
 
     def test_k3_a_commit_on_main_is_judged_against_where_the_change_started(self):
         self.bare("--start", "--expect", "ok written", "test -f ok.txt")
@@ -1222,6 +1242,8 @@ class Adds(unittest.TestCase):
         code, out = self.feature(GOALS.replace("| 5 | tokens per task |", ROW.format(run="`python3 app.py --dry`")))
         self.assertIn("picks delivered: its row says dry", out)
         self.assertIn("doesn't run it the way the user does", out)
+        self.assertEqual(code, 1, "a stand-in's number shows nothing\n" + out)
+        self.assertIn("adds 25 lines of code no number shows", out)
 
     def test_k4_a_row_dropped_since_the_base_is_a_cut_to_ask_about(self):
         code, out = self.feature(GOALS.replace("| 6 | log lines | `l.py` | `python3 l.py \\| cat` |\n", ""), **{"app.py": "print(1)\n"})
