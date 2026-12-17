@@ -55,7 +55,7 @@ class Done(unittest.TestCase):
     def base(self, **files):
         # What the user wrote on the base branch, like a Caps line: a change is held to it, not to its own (K5).
         self.write(**files)
-        self.git("commit", "-qm", "base", "--", *files)
+        self.git("add", *files); self.git("commit", "-qm", "base", "--", *files)
         # It lands before the change starts: a base an earlier --start kept is no longer where it starts.
         sys.path.insert(0, str(FIUM.parent)); from done import pin_base
         pin_base(self.d.resolve(), None)
@@ -903,21 +903,97 @@ json.dump(run, open("run.json", "w"))
         self.assertEqual(code, 3, out)
         self.assertIn("edits what judges it: screens checked waits only on ui/*", out)
 
-    def test_a_change_to_a_bench_file_is_the_users_to_ok(self):
+    def bench(self, bench="print(open('n.txt').read())", **files):
+        # A bench of the project's own, committed, with a change started on a branch.
         (self.d / "bench").mkdir(); (self.d / "fixtures").mkdir()
-        self.write(**{"bench/m.py": "print(5)", "GOALS.md": GOALS.replace("`python3 m.py`", "`python3 bench/m.py`"),
-                      "bench/judge": "fixtures/*\n", "fixtures/unsafe.txt": "gap 12cm\n"})
-        self.git("add", "."); self.git("commit", "-qm", "bench")
+        self.write(**{"bench/m.py": bench, "n.txt": "5", "GOALS.md": GOALS.replace("`python3 m.py`", "`python3 bench/m.py`"), "bench/judge": "fixtures/*\ntest/*\n",
+                      "fixtures/unsafe.txt": "gap 12cm\n", **files})
+        self.git("add", "."); self.git("commit", "-qm", "bench"); self.bare("--start")
         self.git("checkout", "-qb", "ch")
-        self.write(**{"bench/m.py": "print(5)  # reads less now"})
-        code, out = self.done()
+
+    def test_k5_an_edited_bench_is_judged_as_the_change_found_it_and_nobody_is_asked(self):
+        self.bench()
+        self.write(**{"bench/m.py": "n = open('n.txt').read()\nprint(n)  # tidier"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 0, out)
+        self.assertIn("same  answer time: 5", out)
+        self.assertIn("bench/m.py changed, so this change is judged with the version it started from: not held.", out)
+        self.assertEqual(self.copies(), [])
+        self.git("commit", "-qam", "tidier")
+        self.assertEqual(self.done("--costly")[0], 0, "committed, it reads the same")
+
+    def test_k5_an_edited_bench_never_hides_what_got_worse(self):
+        self.bench()
+        self.write(**{"bench/m.py": "print(5)", "n.txt": "9"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("answer time: 5 -> 9", out, "the bench it started from still reads it")
+        self.assertIn("answer time got worse past its margin", out)
+        self.write(**{"bench/noise.json": json.dumps({"rel": {"answer time": 9}})})
+        self.assertIn("answer time: 5 -> 9", self.done("--costly")[1])
+
+    def test_k5_what_an_edited_bench_adds_is_shown_as_new(self):
+        run = "import json\njson.dump({'metrics': {k: {'dir': 'lower', 'kind': 'count', 'samples': [v]} for k, v in %s.items()}}, open('run.json', 'w'))\nprint('run.json')"
+        self.bench(run % "{'a': 5}", **{".gitignore": "d.txt\nrun.json\n"})
+        self.write(**{"bench/m.py": run % "{'a': 4, 'b': 2}"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 0, out)
+        self.assertIn("same  a: 5", out, "a number it already had is read the old way")
+        self.assertIn("new  b: 2", out)
+
+    def test_k5_a_bench_the_new_code_cant_run_with_is_the_users_to_ok(self):
+        self.bench()
+        (self.d / "n.txt").rename(self.d / "n2.txt")
+        self.write(**{"bench/m.py": "print(open('n2.txt').read())"})
+        code, out = self.done("--costly")
         self.assertEqual(code, 3, out)
         self.assertIn("edits what judges it: bench/m.py", out)
-        self.write(**{"bench/m.py": "print(5)", "bench/new.py": "print(1)"})
+        self.assertIn("With the version this change started from, `python3 bench/m.py` exits 1: FileNotFoundError", out, "why it has to ask")
+        self.assertEqual(self.done("--costly", "--ok", "the file moved, fine")[0], 0)
+        self.assertEqual(self.done("--costly")[0], 0, "agreed, the new bench judges")
+
+    def test_k5_a_judge_no_row_can_show_is_still_the_users_to_ok(self):
+        self.bench()
+        self.write(**{"bench/new.py": "print(1)"})
         self.assertNotIn("edits what judges it", self.done()[1], "a bench file the change adds judges nothing yet")
         (self.d / "bench" / "new.py").unlink()
         self.write(**{"fixtures/unsafe.txt": "gap 9cm\n"})
-        self.assertIn("edits what judges it: fixtures/unsafe.txt", self.done()[1], "a path bench/judge names is held too")
+        self.assertIn("edits what judges it: fixtures/unsafe.txt", self.done()[1], "no row that ran names its folder")
+        self.git("checkout", "-q", "fixtures"); self.write(**{"bench/judge": "test/*\n"})
+        self.assertIn("edits what judges it: bench/judge", self.done()[1], "what judges is the user's list")
+
+    def test_k5_a_bench_an_agent_eval_uses_is_the_users_to_ok(self):
+        self.bench()
+        self.git("checkout", "-q", "main")
+        self.base(**{"bench/e.py": "print(100)", "GOALS.md": (self.d / "GOALS.md").read_text().replace("`python3 e.py`", "`python3 bench/e.py`")})
+        self.git("checkout", "-qb", "ch2")
+        self.write(**{"bench/e.py": "print(90)"})
+        code, out = self.done("--costly")
+        self.assertIn("edits what judges it: bench/e.py", out, "running it twice would spend the tokens twice")
+
+    def test_k5_a_listed_test_that_changed_still_has_to_pass_as_it_was(self):
+        t = "print('Ran 1 test in 0.1s'); assert open('n.txt').read() == '5'"
+        self.bench(**{"t.py": "exec(open('test/test_n.py').read())"}); self.git("checkout", "-q", "main")
+        (self.d / "test").mkdir(); self.base(**{"test/test_n.py": t + "\n"})
+        self.git("checkout", "-qB", "ch")
+        self.write(**{"test/test_n.py": t + "\nassert 1\n"})
+        self.assertNotIn("test_n.py changed", self.done()[1], "a test that only gains lines checks more")
+        self.write(**{"test/test_n.py": t.replace("== '5'", "!= ''") + "\n"})
+        self.assertNotIn("edits what judges it", self.done()[1], "as it was, it still passes")
+        self.write(**{"n.txt": "6"})
+        self.assertIn("edits what judges it: test/test_n.py", self.done()[1], "the test was changed to fit the code")
+
+    def test_w2_an_agreed_test_changed_since_has_to_pass_as_agreed(self):
+        (self.d / "test").mkdir()
+        self.write(**{"test/test_app.py": "import os\nassert os.path.exists('app.py'), 'no app'\nassert 'pay' in open('app.py').read()\n"})
+        self.bare("--start", "--expect", "pays", "python3 test/test_app.py")
+        self.write(**{"app.py": "pay = 1\n", "test/test_app.py": "import os\nassert os.path.exists('app.py')\nassert 'pay' in open('app.py').read()\n"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 0, "reworded, and it passes as agreed too\n" + out)
+        self.write(**{"app.py": "todo = 1\n", "test/test_app.py": "import os\nassert os.path.exists('app.py')\n"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("the test agreed for pays, which fails as it was agreed", out)
 
     def test_a_bench_that_writes_no_number_is_unmeasured_not_a_crash(self):
         self.write(**{"r.py": R.replace('"extra": 1', '"extra": None')})

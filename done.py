@@ -151,7 +151,7 @@ def copy_of(repo, sha):
         shutil.rmtree(wt, ignore_errors=True)
 
 
-def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False, again=()):
+def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False, again=(), work=None):
     # The base is measured once per commit and kept only so the next done needn't redo it.
     cache = base_cache(repo, sha)
     have = json.loads(cache.read_text()) if cache.exists() else {}
@@ -166,7 +166,7 @@ def at_base(repo, sha, cmds, fresh=(), now=None, beside=lambda c, x: False, agai
             for c in need:
                 have[c] = execute(c, wt)
                 if now is not None and beside(c, have[c]):
-                    now[c] = execute(c, repo)
+                    now[c] = execute(c, work or repo)
         cache.parent.mkdir(parents=True, exist_ok=True)
         # A failed measurement isn't kept, so the next done tries it again.
         cache.write_text(json.dumps({c: x for c, x in have.items() if x["code"] == 0 and (c not in fresh or x.get("confirmed"))}))
@@ -217,22 +217,63 @@ def agree(repo, sha, expect, print=print):
               f"test the new behaviour: make it fail first, then: fium done --start {retry}")
         return 1
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect]}))
+    f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect],
+                             # The tests as agreed: one changed later still has to pass as it was.
+                             "tests": {t: (repo / t).read_text(errors="ignore") for t in changed_files(repo, sha, TESTS) if (repo / t).is_file()}}))
     save_verdict(repo, None, [], unmet=[w for w, _ in expect], base=sha)
     print(f"fium done --start: the contract, against {sha[:7]}: {'; '.join(w for w, _ in expect)}")
     return 0
 
 
+def changed_files(repo, sha, specs=(".",)):
+    # What differs from sha now, files not yet added included.
+    return (git(repo, "diff", "--name-only", "--no-renames", sha, "--", *specs).stdout
+            + git(repo, "ls-files", "--others", "--exclude-standard", "--", *specs).stdout).splitlines()
+
+
+def bring(repo, wt, files):
+    for f in files:
+        (wt / f).unlink(missing_ok=True)
+        if (repo / f).is_file():
+            (wt / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repo / f, wt / f)
+
+
 def passing_at_start(repo, sha, expect):
     # Those whose command passes in a copy of sha that has today's tests, so what fails is the code, not a missing test.
-    new = git(repo, "diff", "--name-only", sha, "--", *TESTS).stdout + git(repo, "ls-files", "--others", "--exclude-standard", "--", *TESTS).stdout
     with copy_of(repo, sha) as wt:
-        for f in new.splitlines():
-            (wt / f).unlink(missing_ok=True)
-            if (repo / f).is_file():
-                (wt / f).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(repo / f, wt / f)
+        bring(repo, wt, changed_files(repo, sha, TESTS))
         return [(w, c) for w, c in expect if execute(c, wt)["code"] == 0]
+
+
+@contextlib.contextmanager
+def with_old(repo, old):
+    # The tree as it is now, in a copy where each file in old reads as it did: {path: its text, or the commit to take it from}.
+    with copy_of(repo, "HEAD") as wt:
+        bring(repo, wt, changed_files(repo, "HEAD"))
+        for f, was in old.items():
+            (wt / f).parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(was, dict):
+                (wt / f).write_text(was["text"])
+            else:
+                git(wt, "checkout", "-q", was, "--", f)
+        yield wt
+
+
+# bench/ files that set how a project is judged, not benches a row runs: an edit to one is always the user's to OK.
+SETS = {f"bench/{n}" for n in ("judge", "inert", "checks", "affects.json", "learn.json")}
+
+
+def judge_edits(repo, sha, rows, cmds, fixed, agreed_to):
+    # The judge files this change edited, as (those to judge with as they were, those only the user can OK). A row that runs
+    # can be judged with the old file; an agent eval or a live row (fixed) isn't run twice, so what they use is the user's.
+    judges = globs(repo, "judge", [g for g in JUDGE if not g.startswith("test")])
+    tests = {l.split("\t")[2]: l.split("\t")[1] for l in git(repo, "diff", "--numstat", "--no-renames", sha, "--", *TESTS).stdout.splitlines()}
+    changed = [f for st, f in (l.split("\t", 1) for l in git(repo, "diff", "--name-status", "--no-renames", sha).stdout.splitlines() if "\t" in l)
+               if st != "A" and any(fnmatch(f, g) for g in judges) and tests.get(f) != "0" and f not in agreed_to]
+    uses = lambda f, cs: any(re.search(rf"(?<![\w-]){re.escape(Path(f).parts[0])}(?![\w-])", c) for c in cs)
+    ask = [f for f in changed if f in SETS or uses(f, fixed) or not (uses(f, cmds) or cmds and (f in tests or f.endswith("noise.json")))]
+    return [f for f in changed if f not in ask], ask
 
 
 def start(repo, sha, expect=(), print=print):
@@ -588,49 +629,69 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     kept_here = json.loads(here_file.read_text()) if here_file.exists() else {}
     reused = {c: x for c, x in kept_here.get("raw", {}).items() if c in label and c not in costly and c not in live and not noisy(c, x)} \
         if kept_here.get("tree") == now_tree["key"] else {}
-    nf = noise_file(repo)
-    noise = json.loads(Path(nf).read_text()) if nf else {}
-    rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)
-    now = {}
-    cache = base_cache(repo, sha)
-    kept = json.loads(cache.read_text()) if cache.exists() else {}
-    at = [c for c in cmds if c not in read and c not in fresh]
-    # An agent eval's base runs every time anyway, so a timing in it is read here right after.
-    have = {**at_base(repo, sha, at, costly, now, lambda c, x: c in costly and noisy(c, x)), **read}
-    raw = {c: now.get(c) or reused.get(c) or execute(c, repo) for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
-    # A timing is judged against the kept base first. Only one that reads worse or too close to call has the base timed
-    # again, with now right after it, so the load both see is the same: a machine's load drifts over a day.
-    def off(c):
-        b, h = measure(have[c], label[c]), measure(raw[c], label[c])
-        return any(judge(n, b["metrics"][n], h["metrics"].get(n), rel(n), None)["verdict"] in ("worse", "inconclusive")
-                   for n in noisy(c, have[c]) if n in h["metrics"])
-    again = [c for c in at if c in have and c not in now and not have[c].get("confirmed") and have[c]["code"] == 0 and raw[c]["code"] == 0 and off(c)]
-    if again:
-        have.update(at_base(repo, sha, again, (), now, lambda c, x: True, again))
-        raw.update({c: now[c] for c in again if c in now})
+    # Each edit to what judges, with a stamp of what it left: agreed to once, it's asked again only when it changes.
+    yes = agreed(repo, sha)[1]
+    stamp = lambda e: hashlib.sha256((e + ((repo / e).read_text(errors="ignore") if (repo / e).is_file() else "")).encode()).hexdigest()[:16]
+    redo = [c for c in cmds if c not in costly and c not in live and c not in fresh]
+    swapped, judge_ask = judge_edits(repo, sha, rows, redo, {c for c in costly | live if c}, [e for e in changed_files(repo, sha) if stamp(e) in yes["judge"]])
+    # An edited judge never judges its own change: the rows run in a copy of this tree with it as the change found it, and
+    # here too, for what the edit adds.
+    with with_old(repo, {f: sha for f in swapped}) if swapped else contextlib.nullcontext(repo) as work:
+        nf = noise_file(work)
+        noise = json.loads(Path(nf).read_text()) if nf else {}
+        rel = lambda name: noise.get("rel", {}).get(name, DEFAULT_REL)
+        now = {}
+        cache = base_cache(repo, sha)
+        kept = json.loads(cache.read_text()) if cache.exists() else {}
+        at = [c for c in cmds if c not in read and c not in fresh]
+        # An agent eval's base runs every time anyway, so a timing in it is read here right after.
+        have = {**at_base(repo, sha, at, costly, now, lambda c, x: c in costly and noisy(c, x)), **read}
+        raw = {c: now.get(c) or reused.get(c) or execute(c, work if c in redo else repo)
+               for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
+        # A timing is judged against the kept base first. Only one that reads worse or too close to call has the base timed
+        # again, with now right after it, so the load both see is the same: a machine's load drifts over a day.
+        def off(c):
+            b, h = measure(have[c], label[c]), measure(raw[c], label[c])
+            return any(judge(n, b["metrics"][n], h["metrics"].get(n), rel(n), None)["verdict"] in ("worse", "inconclusive")
+                       for n in noisy(c, have[c]) if n in h["metrics"])
+        again = [c for c in at if c in have and c not in now and not have[c].get("confirmed") and have[c]["code"] == 0 and raw[c]["code"] == 0 and off(c)]
+        if again:
+            have.update(at_base(repo, sha, again, (), now, lambda c, x: True, again, work))
+            raw.update({c: now[c] for c in again if c in now})
+    edited = {c: kept_here.get("edited", {}).get(c) if c in reused else None for c in redo} if swapped else {}
+    edited = {c: x or execute(c, repo) for c, x in edited.items()}
+    # An old judge the new code can't run with says nothing: the edited one's numbers show, and the user OKs the edit.
+    cant = {c: raw[c] for c in edited if raw[c]["code"] and not edited[c]["code"] and not have[c]["code"]}
+    raw.update({c: edited[c] for c in cant})
     base = {c: measure(raw, label[c]) for c, raw in have.items() if c in cmds}
     new_row = {c for c in cmds if c in fresh and c not in base}
     base.update({c: {"ok": True, "s": 0, "metrics": {}, "limits": {}} for c in new_row})
     here_file.parent.mkdir(parents=True, exist_ok=True)
     # Saved as the tree stands after its rows ran, run files they left included, so the next run on it matches.
     after = tree_key(repo)
-    here_file.write_text(json.dumps({"tree": after, "raw": {c: x for c, x in raw.items() if c not in live and x["code"] == 0}}))
+    here_file.write_text(json.dumps({"tree": after, "raw": {c: x for c, x in raw.items() if c not in live and c not in cant and x["code"] == 0},
+                                     "edited": {c: x for c, x in edited.items() if x["code"] == 0}}))
     here = {c: measure(x, label[c]) for c, x in raw.items()}
+    for c in edited:
+        # What only the edited judge reads is new; a row it breaks is broken; its count of passing tests is the tests' own.
+        mine = measure(edited[c], label[c])
+        counted = {n: m for n, m in mine["metrics"].items() if n == "tests passing"}
+        here[c] = {**here[c], "metrics": {**mine["metrics"], **here[c]["metrics"], **counted}, "limits": {**mine["limits"], **here[c]["limits"]}} if mine["ok"] else mine
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
-    yes = agreed(repo, sha)[1]
     let = yes["grew"]
     print(f"fium done: {'this tree' if now_tree['dirty'] else 'HEAD'} against {branch} at {sha[:7]}")
     for name, rel_path in unmeasured_siblings(repo):
         print(f"{name} is linked from {rel_path}: its changes aren't measured here; judge them in that repo.")
     # The contract comes first: what the change set out to do, each result met once its command passes here.
-    items = json.loads(contract_file(repo, sha).read_text())["items"] if contract_file(repo, sha).exists() else []
+    contract = json.loads(contract_file(repo, sha).read_text()) if contract_file(repo, sha).exists() else {}
+    items = contract.get("items", [])
     if items:
         print("What this change set out to do")
-    unmet = []
+    unmet, results = [], {}
     for i in items:
         # A command a row ran here already says the same thing again.
-        x = raw.get(i["cmd"]) or execute(i["cmd"], repo)
+        x = results[i["what"]] = edited.get(i["cmd"]) or raw.get(i["cmd"]) or execute(i["cmd"], repo)
         tail = (x["out"] + x["err"]).strip().splitlines()[-1:] or [""]
         print(f"  {'met' if not x['code'] else 'not met':>9}  {i['what']}" + (f": {tail[0][:80]}" if x["code"] else ""))
         unmet += [i["what"]] if x["code"] else []
@@ -849,11 +910,17 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
               and not set(paths(was_row(r)["where"]) or ["*"]) <= set(paths(r["where"]))]
     if wrote != caps:
         edits.append(f"the Caps line, held to the base's {caps_line(caps) if caps else 'none (all ask)'}")
-    judges = globs(repo, "judge", [g for g in JUDGE if not g.startswith("test")])
-    edits += [f for st, f in (l.split("\t", 1) for l in git(repo, "diff", "--name-status", "--no-renames", sha).stdout.splitlines() if "\t" in l)
-              if st != "A" and any(fnmatch(f, g) for g in judges)]
-    # Each edit, with a stamp of what it left: agreed to once, it's asked again only when it changes.
-    stamp = lambda e: hashlib.sha256((e + ((repo / e).read_text(errors="ignore") if (repo / e).is_file() else "")).encode()).hexdigest()[:16]
+    edits += judge_ask + [f for f in swapped if cant]
+    if swapped and not cant:
+        print(f"{', '.join(swapped)} changed, so this change is judged with the version it started from: not held.")
+    for c, x in cant.items():
+        print(f"With the version this change started from, `{short(c)}` exits {x['code']}: {measure(x, c)['stderr'] or 'nothing on stderr'}")
+    # So is a test agreed for a result: changed since, it still has to pass as it was agreed.
+    retested = {t: {"text": text} for t, text in contract.get("tests", {}).items() if not (repo / t).is_file() or (repo / t).read_text(errors="ignore") != text}
+    met = [i for i in items if i["what"] not in unmet]
+    if retested and met:
+        with with_old(repo, retested) as wt:
+            edits += [f"the test agreed for {i['what']}, which fails as it was agreed" for i in met if execute(i["cmd"], wt)["code"]]
     edits = {e: stamp(e) for e in edits if stamp(e) not in yes["judge"]}
     if edits:
         print(f"This change edits what judges it: {'; '.join(edits)}. The user OKs it, or put it back.")
