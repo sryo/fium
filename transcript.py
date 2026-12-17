@@ -176,22 +176,25 @@ def landed_on(v, when):
     return next((x for x in [v, *(v.get("past") or [])] if parse_ts(x.get("at")) and parse_ts(x["at"]) <= when), None) if v else None
 
 
-def waiting(entries):
-    # A fium done in the background, started so or moved there by the harness, whose task notification hasn't come yet.
-    started, done = set(), set()
+# What a tool answers when the work goes on without it: its task notification says when it ends.
+GOES_ON = re.compile(r"(?:Command|MCP tool) .*?(?:running in|moved to the) background|Async agent launched|Workflow launched in background", re.S)
+
+
+def waiting(entries, every=False):
+    # A fium done in the background whose task notification hasn't come yet; every counts any other command, agent or workflow too.
+    started, calls = set(), set()
     for _, _, blocks, texts in entries:
         for b in blocks:
             if not isinstance(b, dict):
                 continue
-            inp = b.get("input") or {}
-            if b.get("type") == "tool_use" and runs_done(inp.get("command", "")):
-                done.add(b.get("id"))
-                if inp.get("run_in_background"):
+            if b.get("type") == "tool_use" and (every or runs_done((b.get("input") or {}).get("command", ""))):
+                calls.add(b.get("id"))
+                if b.get("name") == "Bash" and (b.get("input") or {}).get("run_in_background"):
                     started.add(b.get("id"))
-            elif b.get("type") == "tool_result" and b.get("tool_use_id") in done:
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                 out = b.get("content")
                 out = out if isinstance(out, str) else " ".join(x.get("text", "") for x in out or [] if isinstance(x, dict))
-                if re.match(r"Command (?:did not complete within .*?|was )?moved to the background", out):
+                if GOES_ON.match(out[:200]):
                     started.add(b["tool_use_id"])
         for t in texts:
             started -= set(re.findall(r"<tool-use-id>([^<]+)</tool-use-id>", t))

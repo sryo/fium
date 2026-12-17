@@ -179,6 +179,7 @@ class SavedVerdict(unittest.TestCase):
             self.assertIn("got worse", verdict(hook, IDS, lambda: [], lambda repo: {**saved_at(1), "at": "2026-12-15T10:01:45+00:00"})["reason"], "another verdict is news")
 
 
+EDIT = entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": "p.py"}})
 NOT_DONE = "bundle_kb, loc got worse past its margin. Simplify it, or the user lets it pass."
 
 
@@ -246,17 +247,58 @@ class Landing(unittest.TestCase):
         self.assertIsNone(ran(*mcp("mcp__ccd_pr__set_auto_merge", {"enabled": False})), "turning auto-merge off lands nothing")
         self.assertIsNone(ran(*mcp("mcp__ccd_pr__get_status", {})))
 
-    def test_a_turn_that_stops_with_the_contract_unmet_is_sent_back_unless_it_asks(self):
+    def test_a_turn_that_stops_with_the_contract_unmet_is_sent_back_question_or_not(self):
         left = lambda: ["empty input parses"]
-        hook = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": "p.py"}}), res("e", "ok"))
-        v = verdict({**hook, "last_assistant_message": "All set."}, IDS, left)
-        self.assertEqual(v["decision"], "block")
-        self.assertIn("empty input parses", v["reason"])
-        self.assertIn("Keep going", v["reason"])
-        self.assertIsNone(verdict({**hook, "last_assistant_message": "Which parser should handle it?"}, IDS, left),
-                          "a question only the user can answer is a stop the contract allows")
-        self.assertIsNone(verdict({**hook, "last_assistant_message": "All set.", "stop_hook_active": True}, IDS, left))
+        hook = self.contract_turn(EDIT, res("e", "ok"))
+        for said in ("All set.", "Which parser should handle it?"):
+            v = verdict({**hook, "last_assistant_message": said}, IDS, left)
+            self.assertEqual(v["decision"], "block", said)
+            self.assertIn("empty input parses", v["reason"])
+            self.assertIn("Keep going", v["reason"])
+            self.assertIn('fium done --needs "<result>" "<what>"', v["reason"], "how a question only the user can answer ends the turn")
         self.assertIsNone(verdict({**hook, "last_assistant_message": "All set."}, IDS, lambda: []))
+
+    def test_stopping_again_is_sent_back_until_nothing_more_gets_done(self):
+        left = lambda: ["empty input parses"]
+        edit = [EDIT, res("e", "ok")]
+        stop = lambda *calls: verdict({**self.contract_turn(*calls), "last_assistant_message": "Done.", "stop_hook_active": True}, IDS, left)
+        back = entry("user", text("Stop hook feedback:\n" + verdict({**self.contract_turn(*edit), "last_assistant_message": "Done."}, IDS, left)["reason"]))
+        self.assertEqual(stop(*edit, back)["decision"], "block", "a second stop isn't a way out")
+        self.assertEqual(stop(*edit, back, back, *edit)["decision"], "block", "it's still working on it")
+        let = stop(*edit, back, back)
+        self.assertNotIn("decision", let, "sent back twice with nothing done between: it can't go on")
+        self.assertIn("empty input parses", let["systemMessage"], "the user is told what isn't done")
+        self.assertNotIn("decision", stop(*([back] + edit) * 5), "never forever")
+
+    def test_a_turn_waiting_on_background_work_isnt_sent_back(self):
+        left = lambda: ["empty input parses"]
+        agent = [entry("assistant", {"type": "tool_use", "id": "a", "name": "Agent", "input": {}}), res("a", "Async agent launched successfully. (This tool")]
+        for calls in (agent, [use("a", "npm test"), res("a", "Command running in background with ID: b1. Output")],
+                      [use("a", "npm test"), res("a", "Command did not complete within its 120s timeout and was moved to the background")],
+                      [entry("assistant", {"type": "tool_use", "id": "a", "name": "Workflow", "input": {}}), res("a", "Workflow launched in background. Task ID: w1")]):
+            hook = self.contract_turn(EDIT, res("e", "ok"), *calls)
+            self.assertIsNone(verdict({**hook, "last_assistant_message": "Waiting on it."}, IDS, left), calls)
+        over = entry("user", text("<task-notification>\n<tool-use-id>a</tool-use-id>\n</task-notification>"))
+        self.assertIsNotNone(verdict({**self.contract_turn(EDIT, res("e", "ok"), *agent, over), "last_assistant_message": "All set."}, IDS, left), "it reported")
+
+    def test_what_fium_done_saved_is_held_only_for_the_session_and_tree_it_judged(self):
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import patch
+        import compare
+        from done import save_verdict, tree_key
+        with tempfile.TemporaryDirectory() as t, patch.object(compare, "RUNS", Path(t, "runs")), \
+                patch.dict(os.environ, {"FIUM_HOME": t, "CLAUDE_CODE_SESSION_ID": "s1"}):
+            repo = Path(os.path.realpath(t), "shop")
+            git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", *a], capture_output=True, text=True, check=True).stdout.strip()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            git("commit", "-q", "--allow-empty", "-m", "x")
+            sha = git("rev-parse", "HEAD")
+            save_verdict(repo, 1, [], unmet=["pays"], base=sha, key=tree_key(repo), broke=["e2e"])
+            self.assertEqual(replycheck.open_items(str(repo), "s1"), ["pays", "e2e (broke or crossed a limit)"])
+            self.assertEqual(replycheck.open_items(str(repo), "s2"), [], "another session's work isn't this one's")
+            (repo / "new.py").write_text("x = 1\n")
+            self.assertEqual(replycheck.open_items(str(repo), "s1"), ["pays"], "what broke is known only for the tree that was judged")
 
     def contract_turn(self, *calls):
         f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
@@ -285,14 +327,6 @@ class Landing(unittest.TestCase):
             hook = self.contract_turn(use("c", cmd), res("c", ""))
             self.assertIsNone(verdict({**hook, "last_assistant_message": "It parses lines."}, IDS, left), cmd)
 
-    def test_only_a_question_sentence_ends_a_turn_with_the_contract_unmet(self):
-        left = lambda: ["empty input parses"]
-        edited = self.contract_turn(entry("assistant", {"type": "tool_use", "id": "e", "name": "Write", "input": {"file_path": "p.py"}}), res("e", "ok"))
-        self.assertIsNotNone(verdict({**edited, "last_assistant_message": "All set: https://x.test/run?id=4&full=1"}, IDS, left),
-                             "a URL's query string isn't a question")
-        self.assertIsNotNone(verdict({**edited, "last_assistant_message": "Ran `curl 'localhost:3000/?q=1'`."}, IDS, left))
-        self.assertIsNone(verdict({**edited, "last_assistant_message": "Should it parse https://x.test/?q=1 too?"}, IDS, left))
-        self.assertIsNone(verdict({**edited, "last_assistant_message": "Which parser should handle **empty input?**"}, IDS, left))
     def test_hook_reads_the_tail_without_loading_the_whole_transcript(self):
         from pathlib import Path
         from unittest.mock import patch

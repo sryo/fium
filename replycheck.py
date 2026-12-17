@@ -60,12 +60,6 @@ def writes(cmd):
                                           r"[^>&\d]>>?\s*[\w.~-]", c) or re.search(r"\.write_text\(|\bopen\([^)]*['\"][wax]b?['\"]", cmd))
 
 
-def asks(text):
-    # The reply ends on a question: a sentence that ends in ?, not a URL's query string or a ? in code.
-    last = re.sub(r"`[^`]*`|\S+://\S+", "", text.strip().split("\n\n")[-1])
-    return bool(re.search(r"\?[*_)\"'\]]*(\s|$)", last))
-
-
 def runs_dir(checkout):
     # Where fium done keeps a checkout's runs, read without git: named after the main checkout, so a worktree's land with its repo's.
     runs, dot = Path(os.environ.get("FIUM_HOME") or "~/.fium").expanduser() / "runs", checkout / ".git"
@@ -107,20 +101,32 @@ def quoted(v):
     return " ".join([l for l in v.get("said") or [] if NOT_DONE.search(l)][:3] or (v.get("said") or [])[-3:])
 
 
-def open_items(cwd):
-    # The results this checkout's change agreed to reach (fium done --start --expect) and hasn't yet, while it's the same change.
+def open_items(cwd, session=None):
+    # What this session's change still owes by fium done's last verdict on this checkout: the results it agreed to reach and
+    # hasn't, while it's the same change, and what broke, while it's the same tree.
     v = saved_for(top(cwd or "."))
-    if not v or not v.get("unmet"):
+    if not v or not (v.get("unmet") or v.get("broke")) or session and v.get("session") and v["session"] != session:
         return []
-    from check import base_branch, git
-    here = git(cwd or ".", "rev-parse", "--show-toplevel").stdout.strip()
-    return v["unmet"] if git(here, "merge-base", base_branch(here), "HEAD").stdout.strip() == v.get("base") else []
+    from check import base_branch
+    from done import change_base, tree_key
+    here = top(cwd or ".")
+    unmet = v["unmet"] if v.get("unmet") and change_base(here, base_branch(here)) == v.get("base") else []
+    return unmet + ([f"{b} (broke or crossed a limit)" for b in v["broke"]] if v.get("broke") and v.get("tree") == tree_key(here) else [])
+
+
+OPEN = "This change isn't finished"
+
+
+def stuck(entries):
+    # Sent back twice for it with nothing done in between, or five times in all: the agent can't go on by itself.
+    sent = [i for i, (_, _, _, texts) in enumerate(entries) if any(t.startswith("Stop hook feedback") and OPEN in t for t in texts)]
+    return len(sent) >= 5 or len(sent) >= 2 and not worked(entries[sent[-2] + 1:])
 
 
 def verdict(hook, ids, left=None, saved=None):
-    # stop_hook_active: this turn end follows a reply the hook already sent back; once is enough.
-    if hook.get("stop_hook_active"):
-        return None
+    # stop_hook_active: this turn end follows a reply the hook already sent back. Once is enough for how it's worded or
+    # what landed; work left undone is sent back until the agent is stuck.
+    again = hook.get("stop_hook_active")
     path, cwd = Path(hook.get("transcript_path", "")), hook.get("cwd") or "."
     try:
         entries = list(recent_entries(path)) if path.is_file() else []
@@ -128,7 +134,7 @@ def verdict(hook, ids, left=None, saved=None):
         entries = []
     # A fium done still running in the background has the last word on both a landing and the contract.
     pending = waiting(entries)
-    landed = landed_unheard(entries, saved or saved_for, cwd) if entries and not pending else None
+    landed = landed_unheard(entries, saved or saved_for, cwd) if entries and not pending and not again else None
     if landed:
         return {"decision": "block", "reason": "This change went in while fium done's last word on it (saved %s) was that it isn't done: %s "
                 "Tell the user plainly that it isn't done and what is left, then fix it and run fium done again, or ask them whether "
@@ -138,11 +144,16 @@ def verdict(hook, ids, left=None, saved=None):
         if not entries:
             return None
         text = turn_text(entries)
-    # A turn that worked on the change ends only when the contract is met or the agent asks what only the user can answer.
-    unmet = not pending and worked(entries) and (left or (lambda: open_items(hook.get("cwd"))))()
-    if unmet and not asks(text):
-        return {"decision": "block", "reason": "The contract for this change isn't met: %s. Keep going until fium done shows each one "
-                "met, or end on the question only the user can answer." % "; ".join(unmet)}
+    # A turn that worked on the change ends once nothing is owed or it waits on work still running. A question isn't a way
+    # out: what only the user can give is recorded, and then it isn't owed.
+    owed = worked(entries) and not waiting(entries, every=True) and (left or (lambda: open_items(hook.get("cwd"), hook.get("session_id"))))()
+    if owed and stuck(entries):
+        return {"systemMessage": "fium: this turn ended with work left: %s." % "; ".join(owed)}
+    if owed:
+        return {"decision": "block", "reason": OPEN + ": %s. Keep going until fium done shows it settled. If one waits on a credential, a "
+                "device or a fact only the user has, record it, then ask: fium done --needs \"<result>\" \"<what>\"." % "; ".join(owed)}
+    if again:
+        return None
     hits = list(dict.fromkeys(found(text, ids)))
     if not hits or not uses_fium(cwd, entries):
         return None

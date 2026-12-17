@@ -193,9 +193,16 @@ def live_before(repo, sha):
     return f, (json.loads(f.read_text()) if f.exists() else {})
 
 
+def checkout(repo):
+    return hashlib.sha256(str(Path(repo).resolve()).encode()).hexdigest()[:8]
+
+
 def contract_file(repo, sha):
     # What this change set out to do, agreed when the plan was frozen (W1), kept beside the base's cache, never in the repo (K3).
-    return runs_dir(repo) / f"done-{sha}.contract.json"
+    # A checkout's own: another session's change from the same commit agreed something else.
+    f = runs_dir(repo) / f"done-{sha}-{checkout(repo)}.contract.json"
+    shared = runs_dir(repo) / f"done-{sha}.contract.json"
+    return shared if shared.exists() and not f.exists() else f
 
 
 def agree(repo, sha, expect, left_out, print=print):
@@ -405,7 +412,7 @@ def look(repo, sha, notes):
 def agreed(repo, sha):
     # What the user agreed to for this change (--ok), and what only they can give (--needs), kept beside the base's cache
     # (K3, K5), per checkout: another session's change from the same commit is another question.
-    f = runs_dir(repo) / f"done-{sha}-{hashlib.sha256(str(repo).encode()).hexdigest()[:8]}.agreed.json"
+    f = runs_dir(repo) / f"done-{sha}-{checkout(repo)}.agreed.json"
     have = {"grew": {}, "dropped": [], "judge": [], "pending": [], "given": [], "needs": {}, **(json.loads(f.read_text()) if f.exists() else {})}
     # Numbers let grow with fium done --accept, before --ok kept them.
     before = runs_dir(repo) / f"done-{sha}.accept.json"
@@ -526,7 +533,7 @@ def done_main(a):
     elif code:
         tee(f"Only the user's decisions are left. Ask them once, all together: {left('user')}. On their yes: fium done --ok \"<their words>\"")
     save_verdict(repo, code, [l for l in "\n".join(said).splitlines() if not l.startswith(" ")], unmet=res["unmet"], base=sha,
-                 full="\n".join(said).splitlines(), key=res["tree"], ok=ok)
+                 full="\n".join(said).splitlines(), key=res["tree"], ok=ok, broke=res["blocked"])
     if a.json:
         print(json.dumps({"code": code, "base": sha, "holds": holds(res), "rows": res["rows"]}))
     if code:
@@ -563,14 +570,14 @@ def verdict_file(repo):
     return runs_dir(repo) / "verdicts.json"
 
 
-def save_verdict(repo, code, lines, unmet=(), base=None, full=None, key=None, ok=None):
+def save_verdict(repo, code, lines, unmet=(), base=None, full=None, key=None, ok=None, broke=()):
     # The last verdict per checkout, kept outside the repo (K3): what a turn-end check reads when the output was filtered.
     f = verdict_file(repo)
     have = json.loads(f.read_text()) if f.exists() else {}
     old = have.get(str(Path(repo).resolve())) or {}
     have[str(Path(repo).resolve())] = {"code": code, "head": git(repo, "rev-parse", "HEAD").stdout.strip(),
                                        "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "said": [l for l in lines if not l.startswith(("fium done:", "  "))][-8:],
-                                       "unmet": list(unmet), "base": base, "lines": full, "tree": key, "ok": ok,
+                                       "unmet": list(unmet), "broke": list(broke), "session": os.environ.get("CLAUDE_CODE_SESSION_ID"), "base": base, "lines": full, "tree": key, "ok": ok,
                                        # earlier verdicts, newest first: a turn-end check judges a landing on the one it went in on
                                        "past": ([{k: old.get(k) for k in ("code", "said", "at", "ok")}] if old else []) + old.get("past", [])[:3]}
     f.parent.mkdir(parents=True, exist_ok=True)

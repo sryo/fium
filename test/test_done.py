@@ -611,6 +611,19 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("contract", out)
         self.assertIn("a", out)
 
+    def test_a_contract_is_this_checkouts_own(self):
+        # Two sessions starting from the same commit in two worktrees agreed two different things.
+        wt = self.d.parent / (self.d.name + "-wt")
+        self.bare("--start", "--expect", "a", "false")
+        self.git("worktree", "add", "-q", "-b", "other", str(wt))
+        try:
+            run = lambda *a: subprocess.run([sys.executable, str(FIUM), "done", *a], capture_output=True, text=True, cwd=wt)
+            self.assertEqual(run("--start", "--expect", "b", "false", "--left-out", "none").returncode, 0)
+            self.assertNotIn("not met  a", run().stdout)
+            self.assertIn("not met  a", self.done()[1])
+        finally:
+            self.git("worktree", "remove", "--force", str(wt))
+
     def test_w2_a_test_that_already_passes_at_start_is_refused(self):
         code, out = self.bare("--start", "--expect", "empty input parses", "test -f m.py", "--expect", "b", "false")
         self.assertEqual(code, 1, out)
