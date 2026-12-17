@@ -428,7 +428,7 @@ def agreed(repo, sha):
     # What the user agreed to for this change (--ok), and what only they can give (--needs), kept beside the base's cache
     # (K3, K5), per checkout: another session's change from the same commit is another question.
     f = runs_dir(repo) / f"done-{sha}-{checkout(repo)}.agreed.json"
-    have = {"grew": {}, "dropped": [], "judge": [], "pending": [], "unjudged": [], "given": [], "needs": {}, **(json.loads(f.read_text()) if f.exists() else {})}
+    have = {"grew": {}, "limits": {}, "dropped": [], "judge": [], "pending": [], "unjudged": [], "given": [], "needs": {}, **(json.loads(f.read_text()) if f.exists() else {})}
     # Numbers let grow with fium done --accept, before --ok kept them.
     before = runs_dir(repo) / f"done-{sha}.accept.json"
     return f, {**have, "grew": {**(json.loads(before.read_text()) if before.exists() else {}), **have["grew"]}}
@@ -440,6 +440,9 @@ def keep_agreed(repo, sha, res):
     for k in ("dropped", "pending", "unjudged"):
         have[k] = sorted({*have[k], *res[k]})
     have["judge"] = sorted({*have["judge"], *res["judge"].values()})
+    # Raising a limit lets the number reach where it stood when the user saw it.
+    have["limits"].update(res["raised"])
+    have["grew"].update({n: res["verdicts"][n]["run"] for n in res["raised"]})
     have["given"] = sorted({*have["given"], *res["needs"]})
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
@@ -728,14 +731,20 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     here_file.write_text(json.dumps({"tree": after, "by": by, "raw": {c: x for c, x in raw.items() if c not in live and c not in cant and x["code"] == 0},
                                      "edited": {c: x for c, x in edited.items() if x["code"] == 0}}))
     here = {c: measure(x, label[c]) for c, x in raw.items()}
+    # A limit the edited judge loosens: the old one still judges, and past its limit the raise is the user's to OK (K5).
+    raised, newer = {}, {}
     for c in edited:
         # What only the edited judge reads is new; a row it breaks is broken; its count of passing tests is the tests' own.
         mine = measure(edited[c], label[c])
         counted = {n: m for n, m in mine["metrics"].items() if n == "tests passing"}
         here[c] = {**here[c], "metrics": {**mine["metrics"], **here[c]["metrics"], **counted}, "limits": {**mine["limits"], **here[c]["limits"]}} if mine["ok"] else mine
+        was, newer[c] = here[c]["limits"], mine
+        raised.update({n: v for n, v in mine["limits"].items() if c not in cant and n in was and n in mine["metrics"]
+                       and (v > was[n] if mine["metrics"][n].get("dir", "lower") == "lower" else v < was[n])})
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
     let = yes["grew"]
+    over, past_old = [], []
     print(f"fium done: {'this tree' if now_tree['dirty'] else 'HEAD'} against {branch} at {sha[:7]}")
     for name, rel_path in unmeasured_siblings(repo):
         print(f"{name} is linked from {rel_path}: its changes aren't measured here; judge them in that repo.")
@@ -892,7 +901,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         for name, m in b["metrics"].items():
             if name not in mine:
                 continue
-            v = judge(name, m, h["metrics"].get(name), rel(name), {**h["limits"], **b["limits"]}.get(name), noise.get("abs", {}).get(name, 0),
+            v = judge(name, m, h["metrics"].get(name), rel(name), yes["limits"].get(name, {**h["limits"], **b["limits"]}.get(name)), noise.get("abs", {}).get(name, 0),
                       cap_for(name, m.get("kind", "time"), caps))
             verdicts[name] = {**v, "kind": m.get("kind", "time"), "dir": m.get("dir", "lower"), "goal": table[-1]["goal"], "row": r["metric"]}
             # An unchanged number still shows when its row or a Caps override names it: those are the ones watched.
@@ -909,7 +918,16 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
                 continue
             word = "dropped" if v["verdict"] == "grew" and not lower else v["verdict"]
             say(f"     {word + ('?' if v.get('low_n') else ''):>9}  {name}: {change(v.get('base'), v.get('run'))}", "quiet" if word == "same" else "loud")
-            if v["verdict"] in ("limit", "missing", "no number"):
+            if judge_ask and name in h["limits"] and name in b["limits"] and \
+                    (h["limits"][name] > b["limits"][name] if lower else h["limits"][name] < b["limits"][name]):
+                raised[name] = h["limits"][name]
+            if v["verdict"] == "limit" and name in raised and (v["run"] <= raised[name] if lower else v["run"] >= raised[name]):
+                over.append(name)
+            elif v["verdict"] == "limit" and c in newer and name in newer[c]["metrics"] and \
+                    judge(name, m, newer[c]["metrics"][name], rel(name), v["limit"])["verdict"] != "limit":
+                # The edited judge reads it within its limit: what it checks changed, which is the user's to OK.
+                past_old.append(name)
+            elif v["verdict"] in ("limit", "missing", "no number"):
                 blocked.append(name)
             elif past:
                 # Inconclusive counts only when its median moved past the noise band the wrong way.
@@ -984,7 +1002,10 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     if wrote != caps:
         edits.append(f"the Caps line, now {caps_line(wrote) if wrote else 'none'}, held to the base's {caps_line(caps) if caps else 'none (all ask)'}")
     edits += judge_ask + [f for f in swapped if cant]
-    if swapped and not cant:
+    edits += [f for f in swapped if (over or past_old) and not cant]
+    edits += [f"the limit of {n}, raised to {raised[n]:g}" for n in over]
+    edits += [f"{n}, past its limit only with the version this change started from" for n in past_old]
+    if swapped and not cant and not over and not past_old:
         print(f"{', '.join(swapped)} changed, so this change is judged with the version it started from: not held.")
     for c, x in cant.items():
         print(f"With the version this change started from, `{short(c)}` exits {x['code']}: {measure(x, c)['stderr'] or 'nothing on stderr'}")
@@ -1031,5 +1052,5 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         print(f"Not checked by hand: {', '.join(unseen)}. List what the old one showed and every place and size it shows, look at "
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>".')
     return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "open": still_open, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending,
-            "unmeasured": unmeasured, "unshown": unshown, "unbuilt": unbuilt, "unjudged": unjudged, "unimproved": unimproved, "improve": improve, "judge": edits, "dropped": dropped, "needs": needs, "other_model": other_model, "failed": failed,
+            "unmeasured": unmeasured, "unshown": unshown, "unbuilt": unbuilt, "unjudged": unjudged, "unimproved": unimproved, "improve": improve, "judge": edits, "raised": {n: raised[n] for n in over}, "dropped": dropped, "needs": needs, "other_model": other_model, "failed": failed,
             "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "tree": after, "dirty": now_tree["dirty"]}

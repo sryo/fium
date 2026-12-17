@@ -976,6 +976,51 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("same  a: 5", out, "a number it already had is read the old way")
         self.assertIn("new  b: 2", out)
 
+    def test_k5_a_limit_an_edited_bench_raises_is_the_users_to_ok(self):
+        run = ("import json\njson.dump({'metrics': {'a': {'dir': 'lower', 'kind': 'bytes', 'samples': [int(open('n.txt').read())]}}, "
+               "'limits': {'a': %d}}, open('run.json', 'w'))\nprint('run.json')")
+        self.bench(run % 5, **{".gitignore": "d.txt\nrun.json\n"})
+        self.write(**{"n.txt": "6"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 1, out)
+        self.assertIn("limit  a: 5 -> 6", out)
+        self.write(**{"bench/m.py": run % 6})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("edits what judges it: bench/m.py; the limit of a, raised to 6", out)
+        self.assertEqual(self.done("--costly", "--ok", "raise it")[0], 0)
+        self.git("add", "."); self.git("commit", "-qm", "raise")
+        code, out = self.done("--costly"); self.assertEqual(code, 0, out)
+        self.write(**{"n.txt": "7"})
+        self.assertEqual(self.done("--costly")[0], 1, "never past the raised one")
+
+    def test_k5_a_limit_raised_in_a_bench_the_user_oks_holds_once_they_do(self):
+        run = ("import json\njson.dump({'metrics': {'a': {'dir': 'lower', 'kind': 'bytes', 'samples': [int(open('n.txt').read())]}}, "
+               "'limits': {'a': %d}}, open('run.json', 'w'))\nprint('run.json')")
+        self.bench(run % 5, **{".gitignore": "d.txt\nrun.json\n"})
+        self.git("checkout", "-q", "main")
+        self.base(**{"bench/e.py": "print(100)", "GOALS.md": (self.d / "GOALS.md").read_text().replace("`python3 e.py`", "`python3 bench/e.py`")})
+        self.git("checkout", "-qb", "ch2")
+        self.write(**{"n.txt": "6", "bench/m.py": run % 6})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("edits what judges it: bench/m.py; the limit of a, raised to 6", out)
+        self.assertEqual(self.done("--costly", "--ok", "raise it")[0], 0)
+        code, out = self.done("--costly"); self.assertEqual(code, 0, out)
+
+    def test_k5_a_limit_only_the_old_bench_finds_crossed_is_the_users_to_ok(self):
+        run = ("import json\nf = int(open('n.txt').read() != %r)\njson.dump({'metrics': {'fails': {'dir': 'lower', 'kind': 'count', 'samples': [f]}}, "
+               "'limits': {'fails': 0}}, open('run.json', 'w'))\nprint('run.json')")
+        self.bench(run % "5", **{".gitignore": "d.txt\nrun.json\n"})
+        self.write(**{"n.txt": "five", "bench/m.py": run % "five"})
+        code, out = self.done("--costly")
+        self.assertEqual(code, 3, out)
+        self.assertIn("fails, past its limit only with the version this change started from", out)
+        self.assertEqual(self.done("--costly", "--ok", "the flow changed")[0], 0)
+        code, out = self.done("--costly"); self.assertEqual(code, 0, out)
+        self.write(**{"bench/m.py": run % "six"})
+        self.assertEqual(self.done("--costly")[0], 1, "an edit made after the OK is asked again, and the old one still sees it")
+
     def test_k5_a_bench_the_new_code_cant_run_with_is_the_users_to_ok(self):
         self.bench()
         (self.d / "n.txt").rename(self.d / "n2.txt")
