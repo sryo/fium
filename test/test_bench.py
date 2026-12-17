@@ -33,7 +33,7 @@ class Bench(unittest.TestCase):
             self.assertIn(v["dir"], ("lower", "higher"), name)
             self.assertTrue(v["samples"], name)
         self.assertEqual(len(m["check_ms"]["samples"]), 2)
-        self.assertEqual(run["limits"], {"untested_checks": 0, "unnamed_rules": 0})
+        self.assertEqual(run["limits"], {"untested_checks": 0, "unnamed_rules": 0, "loc": 3100, "read_bytes": 20000})
 
     def test_a_run_with_no_path_lands_outside_the_repo_under_fium_home(self):
         r = subprocess.run([sys.executable, str(BENCH), "--reps", "1"], capture_output=True, text=True, cwd=ROOT)
