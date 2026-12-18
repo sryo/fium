@@ -532,6 +532,7 @@ Cosas.
         agents = (Path(self.tmp.name) / "zebra" / "AGENTS.md").read_text()
         self.assertIn("This codebase is yours to shape", agents, "without it an agent bolts onto the structure like a guest")
         self.assertIn("named as the next change", agents, "what's outside the change stays out of it (W3)")
+        self.assertIn("A bug found on the way is fixed before the change is done", agents, "naming a bug is no leave to stop (W3)")
 
 
 ROOT = FIUM.parent

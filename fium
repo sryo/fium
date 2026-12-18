@@ -53,6 +53,9 @@ def main():
     dn.add_argument("--last", action="store_true", help="print the last verdict for this checkout again, without measuring")
     dn.add_argument("--needs", nargs=2, action="append", metavar=("ITEM", "WHAT"),
                     help="a result or row that waits on a credential, a device or a fact only the user has: it becomes theirs to settle. Never what broke")
+    dn.add_argument("--bug", nargs=2, action="append", metavar=("WHAT", "CMD"),
+                    help="a bug found while working and the command that fails on it now: the change is held until it passes, "
+                         "and neither --needs nor --ok clears it")
     dn.add_argument("--ok", metavar="WORDS",
                     help="the user's OK on what's left for them to decide, in their words: kept for this change, which can merge. "
                          "Refused while something the agent must fix still holds")

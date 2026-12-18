@@ -522,7 +522,7 @@ json.dump(run, open("run.json", "w"))
             self.write(**{"m.py": "print(4)"})
             out = self.done()[1]
             self.assertIn("same  sibling: 1", out)
-            self.assertFalse([p for p in self.d.parent.iterdir() if p.name.startswith(".fium-done-")], "no worktree left beside it")
+            self.assertFalse([p for p in self.d.parent.iterdir() if p.name.startswith(f".fium-done-{self.d.name}-")], "no worktree left beside it")
         finally:
             (self.d.parent / (self.d.name + "-sib")).rmdir()
 
@@ -624,6 +624,64 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("met  empty input parses", out)
         self.assertNotIn("not met", out)
         self.assertNotIn("isn't met", out)
+
+    def test_w3_a_bug_found_on_the_way_holds_the_change_until_its_test_passes(self):
+        from done import saved_verdict
+        self.bare("--start", "--expect", "empty input parses", "test -f ok.txt")
+        code, out = self.bare("--bug", "a second install leaves it off", "test -f fixed.txt")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(saved_verdict(self.d.resolve())["unmet"], ["empty input parses", "a second install leaves it off"], "the turn end knows at once")
+        code, out = self.bare("--bug", "nothing", "true")
+        self.assertEqual(code, 1)
+        self.assertIn("already_passes", out, "a bug's test fails on the bug")
+        self.write(**{"ok.txt": "x"})
+        code, out = self.done()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not met  a second install leaves it off", out)
+        self.assertNotIn("not met  nothing", out)
+        self.assertIn("no_such_item", self.bare("--needs", "a second install", "the user's call")[1], "a bug is never handed to the user")
+        self.assertIn("fix_first", self.done("--ok", "leave it")[1], "nor cleared by their OK")
+        self.write(**{"fixed.txt": "x"})
+        out = self.done()[1]
+        self.assertIn("met  a second install leaves it off", out)
+        self.assertNotIn("not met", out)
+
+    def test_w3_a_recorded_bug_has_no_way_out_but_the_fix(self):
+        from done import saved_verdict
+        (self.d / "test").mkdir()
+        self.write(**{"test/test_new.py": "raise SystemExit(1)\n"})
+        bug = lambda *a: self.bare("--bug", *a)
+        self.assertEqual(bug("log lines (wrong on empty)", "python3 test/test_new.py")[0], 0)
+        code, out = self.bare("--start", "--expect", "empty input parses", "test -f ok.txt")
+        self.assertEqual(code, 0, "a plan agreed after a bug was recorded keeps both\n" + out)
+        self.assertEqual(saved_verdict(self.d.resolve())["unmet"], ["empty input parses", "log lines (wrong on empty)"])
+        self.assertEqual(bug("empty input parses", "false")[0], 1, "a bug doesn't take an agreed result's words")
+        self.write(**{"ok.txt": "x"})
+        code, out = self.done("--needs", "log lines", "the user's call")
+        self.assertEqual(code, 1, "a row's words don't hand a bug to the user\n" + out)
+        self.assertIn("log lines (wrong on empty), a bug found on the way, isn't fixed yet", out)
+        self.assertNotIn("--needs", [l for l in out.splitlines() if "isn't fixed yet" in l][0])
+        self.assertEqual(saved_verdict(self.d.resolve())["code"], 1)
+        self.assertEqual(bug("another", "false")[0], 0)
+        self.assertEqual(saved_verdict(self.d.resolve())["code"], 1, "recording keeps the last verdict's word that it isn't done")
+        self.assertEqual(bug("another", "test -f other.txt")[0], 0, "recorded again, its command is replaced")
+        self.write(**{"other.txt": "x", "test/test_new.py": "pass\n"})
+        code, out = self.done()
+        self.assertEqual(code, 1, "its test edited to pass is still the agent's move\n" + out)
+        self.assertIn("not met  log lines (wrong on empty)", out)
+        self.assertNotIn("not met  another", out)
+        self.write(**{"test/test_new.py": "raise SystemExit(1)\nimport fixed\n", "fixed.py": ""})
+        self.assertEqual(self.done()[0], 1)
+        for extra in (("--start",), ("--ok", "fine"), ("--needs", "log lines", "x"), ("--by-hand", "screens", "looked")):
+            self.assertIn("bad_args", bug("more", "false", *extra)[1], extra)
+
+    def test_w3_a_bug_is_recorded_with_no_contract_and_is_not_one(self):
+        code, out = self.bare("--bug", "a second install leaves it off", "test -f fixed.txt")
+        self.assertEqual(code, 0, out)
+        self.write(**{"new.py": "\n".join(f"a{i} = {i}" for i in range(60))}); self.git("add", "-A")
+        code, out = self.done()
+        self.assertIn("not met  a second install leaves it off", out)
+        self.assertIn("no_contract", out, "what the change adds still answers to a plan")
 
     def test_a_contract_command_a_row_runs_too_runs_once(self):
         self.write(**{"GOALS.md": GOALS.replace("\nCaps:", "| 8 | c | `c.py` | `python3 c.py` |\n\nCaps:"), ".gitignore": "d.txt\nn.txt\n"})

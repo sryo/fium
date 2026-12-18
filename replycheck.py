@@ -7,6 +7,10 @@ from transcript import MERGES, NOT_DONE, by_user, landing, recent_entries, runni
 
 CAPS = r"\b(?:all|quality|tokens|count|loc|bytes|time)=(?:hard|ask|free)\b(?:\+\d+%?)?|\bask\+\d+%?"
 GOAL = r"\bgoals?\s*#?\d+\b"
+# Words that leave a bug where it was found, in English and Spanish.
+UNFIXED = (r"(?i)(?:\bnot|\bnever|n[’']t|\bwithout|\bunable to)(?: yet| been| fully)* fix(?:ed|ing)?\b(?![- ](?:width|size|height|length|point|price|cost|rate))"
+           r"|\bunfixed\b|(?<!\bno )(?<!\ball )\bknown (?:bug|issue)s?\b|\bleft (?:it |this |that )?for (?:later|a follow-up)\b"
+           r"|\bsin (?:arreglar|corregir|resolver)\b|\bno (?:l[oa]s? |se |está |fue |quedó |pude |se pudo |he |llegué a )?(?:arregl|correg)\w+|\bqueda pendiente\b")
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
@@ -56,7 +60,7 @@ def worked(entries, here):
             return MERGES.search(name)
         cmd = inp.get("command", "")
         went = [a or c for a, c in re.findall(r"\bcd\s+([^\s;&|']+)|\bgit\s+-C\s+([^\s;&|']+)", shell(cmd))]
-        return writes(cmd) and (not went or any(inside(d, here) for d in went))
+        return (writes(cmd) or "done --bug" in cmd) and (not went or any(inside(d, here) for d in went))
     return any(isinstance(b, dict) and b.get("type") == "tool_use" and did(b) for _, _, blocks, _ in entries for b in blocks)
 
 
@@ -170,8 +174,15 @@ def verdict(hook, ids, left=None, saved=None):
     if again:
         return None
     hits = list(dict.fromkeys(found(text, ids)))
-    if not hits or not uses_fium(cwd, entries):
+    # Answering a question leaves nothing: only a turn that worked can leave a bug behind.
+    gap = (not entries or worked(entries, here)) and re.search(UNFIXED, re.sub(r"```.*?```", "", text, flags=re.S))
+    if not (hits or gap) or not uses_fium(cwd, entries):
         return None
+    ids_too = " It also has %s: say those in the user's words." % ", ".join(hits) if hits else ""
+    if gap:
+        return {"decision": "block", "reason": "Your reply leaves something unfixed (\"%s\"). A bug you know of in this repo is yours, not a next "
+                "change: write the test that fails on it, record it (fium done --bug \"<what>\" \"<test>\") and fix it before the turn ends. "
+                "If it isn't a bug in this repo, say so in one line and stop.%s" % (gap.group(0), ids_too)}
     return {"decision": "block", "reason": "Your reply to the user has %s. Say it again in their words: a rule by what it says, a goal by its name, "
             "a cap by what it allows. Correct it in one short message, not a repeat of the whole reply. If one of these isn't a fium id, say so and stop."
             % ", ".join(hits)}

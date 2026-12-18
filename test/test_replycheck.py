@@ -57,6 +57,44 @@ class ReplyCheck(unittest.TestCase):
         self.assertIsNone(verdict({"last_assistant_message": "rule W4 applies", "stop_hook_active": True}, IDS))
         self.assertIsNone(verdict({"last_assistant_message": "the rule about telling things in your words applies"}, IDS))
 
+    def test_a_reply_that_leaves_a_bug_unfixed_is_sent_back_once(self):
+        for said in ("The install race: found on the way, not fixed.", "I didn't fix the crash on empty input.", "One known bug remains.",
+                     "Queda un bug sin arreglar en el parser.", "El error de la fecha no lo arreglé."):
+            v = verdict({"last_assistant_message": said, "cwd": ROOT}, IDS)
+            self.assertEqual(v and v["decision"], "block", said)
+            self.assertIn('fium done --bug "<what>" "<test>"', v["reason"])
+            self.assertIsNone(verdict({"last_assistant_message": said, "cwd": ROOT, "stop_hook_active": True}, IDS))
+        for said in ("Columns are not fixed width.", "Fixed the crash on empty input.", "No bugs found.", "Arreglé el error de la fecha."):
+            self.assertIsNone(verdict({"last_assistant_message": said, "cwd": ROOT}, IDS), said)
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, ".git"))
+            self.assertIsNone(verdict({"last_assistant_message": "One known bug remains.", "cwd": t}, IDS, lambda: []), "only where fium is in use")
+
+    def test_a_bug_left_unfixed_is_sent_back_only_from_a_turn_that_worked(self):
+        for said in ("It has not yet been fixed.", "I was unable to fix the encoding bug.", "I left it for a follow-up.", "No pude arreglar el timeout.",
+                     "El bug de la fecha queda pendiente."):
+            self.assertIsNotNone(verdict({"last_assistant_message": said, "cwd": ROOT}, IDS), said)
+        for said in ("All known bugs are fixed.", "No known issues remain."):
+            self.assertIsNone(verdict({"last_assistant_message": said, "cwd": ROOT}, IDS), said)
+        v = verdict({"last_assistant_message": "Rule W4 applies. The race is not fixed.", "cwd": ROOT}, IDS)
+        self.assertIn("W4", v["reason"]); self.assertIn("not fixed", v["reason"])
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            os.makedirs(os.path.join(t, ".git"))
+            with open(os.path.join(t, "AGENTS.md"), "w") as out:
+                out.write("# shop\nA change is done when `fium done` says so.\n")
+            f = os.path.join(t, "s.jsonl")
+            def turn(*did):
+                with open(f, "w") as out:
+                    out.write("\n".join([entry("user", text("is it fixed?")), *did]) + "\n")
+                return {"last_assistant_message": "No, it isn't fixed yet.", "cwd": t, "transcript_path": f}
+            self.assertIsNone(verdict(turn(), IDS, lambda: []), "answering a question leaves nothing")
+            edited = entry("assistant", {"type": "tool_use", "id": "e", "name": "Edit", "input": {"file_path": os.path.join(t, "a.py")}})
+            self.assertIsNotNone(verdict(turn(edited, res("e", "ok")), IDS, lambda: []))
+            recorded = turn(use("b", 'fium done --bug "crash" "false"'), res("b", "held until fixed"))
+            v = verdict({**recorded, "last_assistant_message": "I recorded a crash for another day."}, IDS, lambda: ["crash"])
+            self.assertEqual(v and v.get("decision"), "block", "a turn that recorded a bug owes its fix")
+
     def test_ids_are_checked_only_where_fium_is_in_use(self):
         with tempfile.TemporaryDirectory() as t:
             os.makedirs(os.path.join(t, ".git"))

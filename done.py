@@ -207,8 +207,10 @@ def contract_file(repo, sha):
 
 def agree(repo, sha, expect, left_out, print=print):
     f = contract_file(repo, sha)
-    if f.exists():
-        have = json.loads(f.read_text())
+    have = json.loads(f.read_text()) if f.exists() else {}
+    # Bugs recorded before the plan (--bug) stay owed beside it.
+    bugs = [i for i in have.get("items", []) if i.get("bug")]
+    if len(bugs) < len(have.get("items", [])):
         print(f"contract_set: this change's contract was agreed at {have['at']}: {'; '.join(i['what'] for i in have['items'])}. "
               f"Changing it is the user's call: on their word, delete {f} and --start again")
         return 1
@@ -227,13 +229,45 @@ def agree(repo, sha, expect, left_out, print=print):
               f"test the new behaviour: make it fail first, then: {retry}")
         return 1
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect],
+    f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect] + bugs,
                              "left_out": [x for x in left_out if x.lower() != "none"],
                              # The tests as agreed: one changed later still has to pass as it was.
                              "tests": {t: (repo / t).read_text(errors="ignore") for t in changed_files(repo, sha, TESTS) if (repo / t).is_file()}}))
-    save_verdict(repo, None, [], unmet=[w for w, _ in expect], base=sha)
+    save_verdict(repo, None, [], unmet=[w for w, _ in expect] + [i["what"] for i in bugs], base=sha)
     print(f"fium done --start: the contract, against {sha[:7]}: {'; '.join(w for w, _ in expect)}")
     return 0
+
+
+def bug(repo, sha, pairs, print=print):
+    # A bug found while working (W3) is one more result the change owes, with the test that fails on it. Nobody agreed
+    # it, so it is no plan for what the change adds, and it is never the user's to settle.
+    f = contract_file(repo, sha)
+    have = json.loads(f.read_text()) if f.exists() else {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [], "left_out": [], "tests": {}}
+    if green := [f"`{c}` ({w})" for w, c in pairs if execute(c, repo)["code"] == 0]:
+        print(f"already_passes: {'; '.join(green)} passes now, so it doesn't fail on the bug: write the test that does, then fium done --bug again")
+        return 1
+    new = [w for w, _ in pairs]
+    if taken := [i["what"] for i in have["items"] if i["what"] in new and not i.get("bug")]:
+        print(f"name_taken: {'; '.join(taken)} is a result this change already agreed: give the bug its own words")
+        return 1
+    # Its test as it reads now: changed later, it still has to pass as recorded. Recorded again, its command is replaced.
+    tests = {t: (repo / t).read_text(errors="ignore") for t in changed_files(repo, sha, TESTS) if (repo / t).is_file()}
+    have["items"] = [i for i in have["items"] if i["what"] not in new] + [{"what": w, "cmd": c, "bug": True, "tests": tests} for w, c in pairs]
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(have))
+    was = saved_verdict(repo) or {}
+    was = was if was.get("base") == sha else {}
+    said = f"Not done: {'; '.join(new)}, a bug found on the way, isn't fixed yet. Fix it."
+    # The last verdict stands, with one more thing owed: the turn end reads it before fium done runs again.
+    save_verdict(repo, 1, [*(was.get("said") or []), said], unmet=list(dict.fromkeys([*(was.get("unmet") or []), *new])), base=sha,
+                 full=[*(was.get("lines") or []), said], key=was.get("tree"), broke=was.get("broke") or ())
+    print(f"fium done --bug: held until fixed, against {sha[:7]}: {'; '.join(new)}")
+    return 0
+
+
+def lost(repo, tests):
+    # The test files that no longer hold every line they were agreed with.
+    return {t: {"text": text} for t, text in tests.items() if not (repo / t).is_file() or set(text.splitlines()) - set((repo / t).read_text(errors="ignore").splitlines())}
 
 
 def changed_files(repo, sha, specs=(".",)):
@@ -454,7 +488,7 @@ def need(repo, sha, pairs):
     # A result or a row that waits on a credential, a device or a fact only the user has: theirs to settle, not the agent's.
     f, have = agreed(repo, sha)
     c = contract_file(repo, sha)
-    can = [i["what"] for i in (json.loads(c.read_text())["items"] if c.exists() else [])] + \
+    can = [i["what"] for i in (json.loads(c.read_text())["items"] if c.exists() else []) if not i.get("bug")] + \
         [r["metric"] for r in how_we_know((repo / "GOALS.md").read_text() if (repo / "GOALS.md").exists() else "")]
     can = [*dict.fromkeys(can), LINES]
     for words, what in pairs:
@@ -511,12 +545,19 @@ def done_main(a):
         sys.exit(reprint(repo))
     if a.ok is not None and (not a.ok.strip() or a.start):
         sys.exit('bad_args: --ok takes the user\'s own words on what a fium done held, never with --start: fium done --ok "<what they said>"')
+    if a.start and a.bug:
+        sys.exit("bad_args: --bug records a bug and nothing else: run it alone, then fium done")
     if a.start and a.skip_live:
         sys.exit("bad_args: --start measures live rows; run done --skip-live without --start")
     sha = change_base(repo, branch)
     if a.start:
         pin_base(repo, sha)
         sys.exit(start(repo, sha, a.expect or (), a.left_out or ()))
+    if a.bug:
+        if a.by_hand or a.needs or a.ok is not None:
+            sys.exit("bad_args: --bug records a bug and nothing else: run it alone, then fium done")
+        pin_base(repo, sha)
+        sys.exit(bug(repo, sha, a.bug))
     if a.by_hand:
         look(repo, sha, a.by_hand)
     if a.needs:
@@ -763,6 +804,10 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     for i in items:
         # A command a row ran here already says the same thing again.
         x = results[i["what"]] = edited.get(i["cmd"]) or raw.get(i["cmd"]) or execute(i["cmd"], repo)
+        if not x["code"] and i.get("bug") and (old := lost(repo, i.get("tests", {}))):
+            # A bug's test changed since it was recorded: it passes as it was, or the bug isn't fixed.
+            with with_old(repo, old) as wt:
+                x = results[i["what"]] = execute(i["cmd"], wt)
         tail = (x["out"] + x["err"]).strip().splitlines()[-1:] or [""]
         print(f"  {'met' if not x['code'] else 'not met':>9}  {i['what']}" + (f": {tail[0][:80]}" if x["code"] else ""))
         unmet += [i["what"]] if x["code"] else []
@@ -944,7 +989,10 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     # Caps (GOALS.md): a hard number that got worse isn't done until it's the same or better, or the user agrees it
     # can't get there without lowering quality; an ask one past its margin merges only if the user lets it.
     blocked, hard, grew = (list(dict.fromkeys(x)) for x in (blocked, hard, grew))
-    if open_now := [u for u in unmet if u not in yes["needs"]]:
+    bugs = [i["what"] for i in items if i.get("bug") and i["what"] in unmet]
+    if bugs:
+        print(f"Not done: {', '.join(bugs)}, a bug found on the way, isn't fixed yet. Fix it.")
+    if open_now := [u for u in unmet if u not in yes["needs"] and u not in bugs]:
         print(f"Not done: {', '.join(open_now)} isn't met yet. Keep going until it is. If one waits on a credential, a device or a fact only the user has: "
               'fium done --needs "<result>" "<what>"')
     if blocked:
@@ -963,13 +1011,14 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
               "that gets there, headless; live: only when nothing cheaper reaches it. "
               'Ask the user only when no row can reach it: fium done --needs "lines of code" "<what the lines do and why nothing can measure them>"')
     # W1: code a change adds answers to a contract agreed before it was written. A fium try attempt is judged by its target instead.
-    uncontracted = [f"{added} lines of code"] if need_contract and added >= ADDS and not items else []
+    planned = [i for i in items if not i.get("bug")]
+    uncontracted = [f"{added} lines of code"] if need_contract and added >= ADDS and not planned else []
     if uncontracted:
         print(f"no_contract: this change adds {added} lines of code and no contract says what they're for. Agree the plan's results "
               'with the user, each with a test that fails now, then: fium done --start --expect "<R>" "<test>" --left-out "<what it leaves out or simulates, or none>"')
     # A feature leaves the project better than it found it: an existing number better, and none slower or of lower quality.
     unimproved = []
-    if improve and need_contract and added >= ADDS and items and not unmet:
+    if improve and need_contract and added >= ADDS and planned and not unmet:
         slower = [n for n in hard + grew if verdicts[n]["kind"] in ("time", "quality")]
         better = [n for n, v in verdicts.items() if v["verdict"] == "better" and n != "tests passing" and abs(v["run"] - v["base"]) >= IMPROVES * abs(v["base"])]
         tried = misses(repo, sha)
@@ -1017,8 +1066,8 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     for c, x in cant.items():
         print(f"With the version this change started from, `{short(c)}` exits {x['code']}: {measure(x, c)['stderr'] or 'nothing on stderr'}")
     # So is a test agreed for a result: changed since, it still has to pass as it was agreed.
-    retested = {t: {"text": text} for t, text in contract.get("tests", {}).items() if not (repo / t).is_file() or set(text.splitlines()) - set((repo / t).read_text(errors="ignore").splitlines())}
-    met = [i for i in items if i["what"] not in unmet]
+    retested = lost(repo, contract.get("tests", {}))
+    met = [i for i in planned if i["what"] not in unmet]
     if retested and met:
         with with_old(repo, retested) as wt:
             edits += [f"the test agreed for {i['what']}, which fails as it was agreed" for i in met if execute(i["cmd"], wt)["code"]]
@@ -1029,7 +1078,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     # What waits on something only the user can give is their move; what broke never is.
     for held in (unmet, pending, unmeasured, unseen, unshown, unbuilt):
         for item, what in yes["needs"].items():
-            for x in [x for x in held if x == item or x.startswith(item + " (") or held is unshown and item == LINES]:
+            for x in [x for x in held if not (held is unmet and x in bugs) and (x == item or x.startswith(item + " (") or held is unshown and item == LINES)]:
                 held.remove(x)
                 # An OK on lines nothing shows covers that many, not the ones added after.
                 needs.append(f"{x}: {what}" if held is unshown else f"{item}: {what}")
