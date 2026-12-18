@@ -34,6 +34,8 @@ Its users:
 | 3 | repos with errors | `./fium check --all --rules ~/Documents` | `./fium check --all --rules ~/Documents --json \| python3 -c "import json,sys; print(sum(any(f['level'] == 'error' for f in fs) for fs in json.load(sys.stdin).values()))"` |
 | 4 | bytes an agent reads; checker LOC; check, check --all and compare time | `bench/run.py` read_bytes, loc, check_ms, check_all_ms, compare_ms | `bench/run.py` |
 
+Caps: `loc=ask+10% bytes=ask+10%`
+
 ## Non-goals
 - Enforcing style inside code. Linters do that per language.
 - Auto-fixing repos.

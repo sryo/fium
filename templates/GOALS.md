@@ -17,7 +17,7 @@ When two goals conflict, the higher one wins.
 |---|---|---|---|
 | 1 | what is measured | `command or file` | `what fium done runs`, costly: `…`, live: `…`, by hand, or blocked: why nothing can measure it yet |
 
-Caps: `all=ask quality=hard time=ask+10%`
+Caps: `all=ask quality=hard time=ask+10% loc=ask+10% bytes=ask+10%`
 
 ## Non-goals
 - What this deliberately won't do, and why.
