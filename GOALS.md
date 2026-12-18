@@ -26,9 +26,9 @@ Its users:
 | 1 | rules without an id (limit 0) | `bench/run.py` unnamed_rules | `bench/run.py` |
 | 2 | ✓ rules without a test (limit 0) | `bench/run.py` untested_checks | `bench/run.py` |
 | 2 | replies the turn-end hook sends back wrongly, or lets through, on sessions labelled by hand (limit 0); its time on the longest | `bench/hook.py` wrong_blocks, missed_blocks, hook_ms | when replycheck.py transcript.py learn.py bench/hook.py fium: `bench/hook.py` |
-| 2 | verdicts recorded in real sessions that stop for the user, and those that do while the agent still has work (limit 0) | `bench/asks.py` asks, asks_early | when done.py bench/asks.py: `bench/asks.py` |
+| 2 | verdicts recorded in real sessions that stop for the user | `bench/asks.py` asks | when done.py bench/asks.py: `bench/asks.py` |
 | 2 | one quality violation, a missed target or an edited judge never passes, valid cuts and improvements pass, scoped checks skip siblings | CLI fixtures | `python3 -m unittest test.test_try test.test_compare.Compare.test_quality_limits_hold_for_every_sample_even_if_candidate_relaxes_them test.test_check.Check.test_own_checks_one_repo_without_its_siblings` |
-| 2 | each command the CLI and README offer: `fium affects`, `fium away`, `fium compare`, `fium done`, `fium grep`, `fium learn`, `fium new`, `fium noise`, `fium replycheck`, `fium status`, `fium survey`, `fium try` | `test/` | blocked: covered by the test suite run while working |
+| 2 | each command the CLI and README offer: `fium affects`, `fium away`, `fium compare`, `fium done`, `fium grep`, `fium learn`, `fium new`, `fium noise`, `fium replycheck`, `fium status`, `fium try` | `test/` | blocked: covered by the test suite run while working |
 | 2 | `fium learn mine` reads the dead ends every agent noted in a repo's lore log, and which a lesson already covers | `test/test_learn.py` | when learn.py: `python3 -m unittest test.test_learn.Learn.test_mine_reads_dead_ends_from_the_lore_log` |
 | 3 | rule count | `bench/run.py` rules | `bench/run.py` |
 | 3 | repos with errors | `./fium check --all --rules ~/Documents` | `./fium check --all --rules ~/Documents --json \| python3 -c "import json,sys; print(sum(any(f['level'] == 'error' for f in fs) for fs in json.load(sys.stdin).values()))"` |

@@ -181,6 +181,37 @@ json.dump(run, open("run.json", "w"))
         self.assertEqual(code, 0, "a test shows nobody anything new\n" + out)
         self.assertNotIn("before the tree changed", out)
 
+    def test_w6_recording_a_look_on_a_tree_already_measured_runs_no_row_again(self):
+        ran = Path(tempfile.mkdtemp()) / "ran"
+        self.base(**{"m.py": f"open({str(ran)!r}, 'a').write('x')\nprint(5)"})
+        self.git("checkout", "-qb", "ch"); self.write(**{"t.py": "pass  # changed"})
+        code, out = self.bare()
+        self.assertEqual(code, 1, out)
+        before = len(ran.read_text())
+        code, out = self.bare("--by-hand", "screens", "375 and 1440")
+        self.assertNotIn("Not checked by hand", out)
+        self.assertEqual(len(ran.read_text()), before, "the tree is the one just measured")
+        self.assertIn("same  answer time: 5", out, "the verdict still shows every row")
+        self.assertIn("read from the last run", out)
+        self.write(**{"t.py": "pass  # again"})
+        self.bare("--by-hand", "screens", "375 and 1440")
+        self.assertGreater(len(ran.read_text()), before, "a changed tree is measured")
+
+    def test_w6_a_look_recorded_long_after_or_on_a_failed_row_measures(self):
+        from compare import runs_dir
+        ran = Path(tempfile.mkdtemp()) / "ran"
+        self.base(**{"m.py": f"open({str(ran)!r}, 'a').write('x')\nprint(5)"})
+        self.git("checkout", "-qb", "ch"); self.write(**{"t.py": "raise SystemExit(1)"})
+        self.bare(); before = len(ran.read_text())
+        out = self.bare("--by-hand", "screens", "looked")[1]
+        self.assertNotIn("read from the last run", out, "a row that failed runs again, so not every row was read back")
+        self.write(**{"t.py": "pass"}); self.bare()
+        f = runs_dir(self.d.resolve()) / "done-here.raw.json"
+        saved = json.loads(f.read_text()); f.write_text(json.dumps({**saved, "at": saved["at"] - 3600}))
+        before = len(ran.read_text())
+        self.bare("--by-hand", "screens", "looked")
+        self.assertGreater(len(ran.read_text()), before, "an hour on, what the rows read may have changed")
+
     def test_w6_a_by_hand_row_waits_only_on_changes_to_the_paths_its_where_names(self):
         self.write(**{"GOALS.md": GOALS.replace("| screens checked | by eye |", "| screens checked | `ui/*` with `npm run dev` |")})
         (self.d / "ui").mkdir(); self.write(**{"ui/a.css": "a{}"})
@@ -336,14 +367,13 @@ json.dump(run, open("run.json", "w"))
             self.assertIn("same?  ms", self.done()[1], f"{where}/noise.json says this number moves 30% between identical runs")
             (self.d / where / "noise.json").unlink()
 
-    def test_a_run_from_another_model_blocks(self):
+    def test_a_run_from_another_model_is_shown_as_not_comparable(self):
         env = lambda m: R.replace('}, open(', '}, "env": {"model": "%s"}}, open(' % m).replace('.items()}}', '.items()}')
         self.write(**{"r.py": env("claude-opus-5-5")}); self.git("commit", "-qam", "opus")
         self.write(**{"r.py": env("claude-sonnet-5-5")})
         code, out = self.done()
         self.assertIn("not comparable", out)
-        self.assertIn("ran on another model at the base", out, "the reason it's not done, in words")
-        self.assertEqual(code, 1, "numbers from another model can't say whether this change can merge")
+        self.assertEqual(code, 3, "shown, and only the growth is left to decide\n" + out)
 
     def test_fewer_passing_tests_is_a_number_that_grew_the_wrong_way(self):
         self.write(**{"t.py": "print('Ran 12 tests in 0.1s')"}); self.git("commit", "-qam", "12 tests")
@@ -664,6 +694,26 @@ json.dump(run, open("run.json", "w"))
         self.write(**{"GOALS.md": blocked.replace("not built yet", "later")})
         self.assertEqual(self.done("--costly")[0], 1, "a new reason is a new excuse")
 
+    def test_g2_rewording_a_blocked_row_marks_nothing_new_as_blocked(self):
+        row = "| 3 | export and import | `demo export` | blocked: needs the vendor's sandbox |\n"
+        self.base(**{"GOALS.md": GOALS.replace("\nCaps:", row + "\nCaps:")}); self.bare("--start")
+        self.write(**{"GOALS.md": GOALS.replace("\nCaps:", row.replace("export and import", "export") + "\nCaps:")})
+        self.assertNotIn("Marked blocked, not built", self.done("--costly")[1])
+        self.write(**{"GOALS.md": GOALS.replace("\nCaps:", row + row.replace("export and import", "sync") + "\nCaps:")})
+        self.assertIn("Marked blocked, not built: sync.", self.done("--costly")[1], "one more row with the same reason is one more")
+        reworded = row.replace("export and import", "export")
+        self.write(**{"GOALS.md": GOALS.replace("\nCaps:", row.replace("export and import", "sync") + reworded + "\nCaps:")})
+        self.assertEqual(self.done("--costly")[1].count("Marked blocked, not built: "), 1, "reworded and one added, in any order")
+        # A row that was measured or looked at never takes a removed row's place.
+        for was, name in (("| screens checked | by eye | by hand |", "screens checked"), ("| log lines | `l.py` | `python3 l.py \\| cat` |", "log lines")):
+            self.assertIn(was, GOALS)
+            self.write(**{"GOALS.md": GOALS.replace(was, f"| {name} | x | blocked: needs the vendor's sandbox |")})
+            code, out = self.bare("--costly")
+            self.assertIn(f"Marked blocked, not built: {name}.", out)
+            self.assertEqual(code, 1, out)
+        self.write(**{"GOALS.md": GOALS.replace("\nCaps:", "| 1 | payments | `other` | blocked: needs the vendor's sandbox |\n\nCaps:")})
+        self.assertIn("Marked blocked, not built: payments.", self.done("--costly")[1], "another goal and place is other work")
+
     def test_w1_a_contract_says_what_it_leaves_out_or_simulates(self):
         run = lambda *a: subprocess.run([sys.executable, str(FIUM), "done", "--start", "--expect", "pays", "test -f ok.txt", *a], capture_output=True, text=True, cwd=self.d)
         r = run()
@@ -894,17 +944,6 @@ json.dump(run, open("run.json", "w"))
         code, out = self.done("--costly")
         self.assertEqual(code, 3, "past what the user let it reach, it grew again\n" + out)
         self.assertIn("answer time got worse past its margin", out)
-
-    def test_a_number_let_grow_before_ok_kept_them_still_counts(self):
-        # A change in flight when fium done --accept went keeps what its user agreed to.
-        from compare import runs_dir
-        self.bare("--start")
-        self.write(**{"m.py": "print(7)"})
-        sha = self.git("rev-parse", "HEAD").strip()
-        (runs_dir(self.d.resolve()) / f"done-{sha}.accept.json").write_text(json.dumps({"answer time": 8}))
-        code, out = self.done("--costly")
-        self.assertEqual(code, 0, out)
-        self.assertIn("the user let it reach 8", out)
 
     def test_the_users_ok_never_covers_a_hard_cap(self):
         self.base(**{"GOALS.md": GOALS.replace("answer*=ask", "answer*=hard")})

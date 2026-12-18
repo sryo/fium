@@ -8,14 +8,13 @@
 - `SKILL.md`: the skill
 - `across.md`: the skill's /fium across
 - `loop.md`: the skill's unattended loop
-- `discover.md`: the skill's discover
 - `fium`: CLI entry
 - `install.sh`: the README's one-line install
 - `check.py`: check
 - `compare.py`: compare, noise, affects
 - `done.py`: done
 - `tries.py`: try
-- `repos.py`: survey, status, grep, new
+- `repos.py`: status, grep, new
 - `away.py`: away
 - `replycheck.py`: replycheck
 - `learn.py`: learn

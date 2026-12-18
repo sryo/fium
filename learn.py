@@ -399,7 +399,7 @@ def cmd_digest(a):
     if a.json:
         with open(a.json, "w") as f:
             json.dump({"signals": path, "clusters": picks, "all": every}, f, indent=2, ensure_ascii=False)
-    print(f"# Sleep digest: {len(signals)} signals, {len(every)} clusters, {len(picks)} picked\n")
+    print(f"# Digest: {len(signals)} signals, {len(every)} clusters, {len(picks)} picked\n")
     print("| # | pick | status | kind | project | count | sessions | impact | signature | target |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for i, c in enumerate(picks, 1):

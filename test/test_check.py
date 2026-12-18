@@ -216,19 +216,6 @@ Cosas.
                                             .replace("`make bench` |\n", "`make bench` |\n" + row + "\n"))
         self.assertEqual([x for x in check(self.root)[1] if x["rule"] == "G2"], [], row)
 
-    def test_agents_says_to_judge_a_change_with_fium_done(self):
-        make(self.root)
-        plain = AGENTS.replace("A change is done when `fium done` says so.\n", "")
-        (self.root / "AGENTS.md").write_text(plain)
-        f = check(self.root)[1]
-        self.assertTrue(any(x["rule"] == "K3" and "fium done" in x["msg"] for x in f),
-                        "a project with goals tells its agents how to know a change is done")
-        (self.root / "AGENTS.md").write_text(plain + "\n## Bench\nRun `fium compare base.json run.json --since main` with `bench.mjs --house x`.\n")
-        f = check(self.root)[1]
-        self.assertTrue(any(x["rule"] == "K3" and "--since" in x["msg"] for x in f), "the old way is named so it can go")
-        (self.root / "AGENTS.md").write_text(plain + "\n## Bench\nA change is done when `fium done` says so.\n")
-        self.assertNotIn("K3", rules(check(self.root)[1]))
-
     def test_readme_opener_names_what_it_does(self):
         make(self.root, **{"README.md": "# Demo\n\n`demo` is a thing.\n\n## Install\nx\n"})
         _, f = check(self.root)
@@ -239,25 +226,6 @@ Cosas.
     def test_readme_needs_no_fixed_sections(self):
         make(self.root, **{"README.md": "# demo\n\ndemo does X.\n"})
         self.assertEqual(check(self.root), (0, []))
-
-    def test_a_fix_that_touches_no_test_warns(self):
-        make(self.root)
-        g = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, check=True)
-        g("init", "-q"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start", "--allow-empty")
-        def commit(msg, **files):
-            for name, body in files.items():
-                (self.root / name).parent.mkdir(parents=True, exist_ok=True)
-                (self.root / name).write_text(body)
-            g("add", "-A"); g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg)
-        commit("Fix the parser on empty input", **{"parse.py": "x = 1\n"})
-        commit("fix: tested", **{"parse.py": "x = 2\n", "test/test_parse.py": "pass\n"})
-        commit("Fix a typo in the README", **{"README.md": README + "x\n"})
-        commit("Add a prefix option", **{"parse.py": "x = 3\n"})
-        _, f = check(self.root)
-        hits = [x for x in f if x["rule"] == "W2"]
-        self.assertEqual([h["level"] for h in hits], ["warn"], hits)
-        self.assertIn("Fix the parser on empty input", hits[0]["msg"])
-        self.assertIn("test that fails on the bug", hits[0]["fix"])
 
     def test_all_scans_git_repos(self):
         make(self.root)
@@ -276,7 +244,6 @@ Cosas.
         subprocess.run(["git", "init", "-q", str(left)])
         run = lambda *cmd: json.loads(subprocess.run([sys.executable, str(FIUM), *cmd, "--json", self.tmp.name], capture_output=True, text=True).stdout)
         self.assertEqual(list(run("check", "--all")), ["demo"])
-        self.assertEqual(run("survey")["repos"], 1)
         self.assertEqual(list(run("status")), ["demo"])
 
     def test_all_finds_repos_inside_a_folder_that_groups_them(self):
@@ -294,7 +261,6 @@ Cosas.
         subprocess.run(["git", "init", "-q", str(inside)])
         run = lambda *cmd: json.loads(subprocess.run([sys.executable, str(FIUM), *cmd, "--json", self.tmp.name], capture_output=True, text=True).stdout)
         self.assertEqual(sorted(run("check", "--all")), ["demo", "second", "third"])
-        self.assertEqual(run("survey")["repos"], 3)
         self.assertEqual(sorted(run("status")), ["demo", "second", "third"])
 
     def test_all_runs_the_repos_checks_at_once(self):
@@ -574,7 +540,7 @@ ROOT = FIUM.parent
 class Docs(unittest.TestCase):
     def test_every_cited_rule_id_exists(self):
         ids = set(re.findall(r"\*\*([A-Z]\d+)\b", (ROOT / "RULES.md").read_text()))
-        for doc in ("SKILL.md", "across.md", "loop.md", "discover.md", "AGENTS.md", "README.md", "templates/GOALS.md", "templates/AGENTS.md"):
+        for doc in ("SKILL.md", "across.md", "loop.md", "AGENTS.md", "README.md", "templates/GOALS.md", "templates/AGENTS.md"):
             cited = set(re.findall(r"\b([A-Z]\d+)\b", (ROOT / doc).read_text()))
             self.assertEqual(cited - ids, set(), doc)
         # Tests hold made-up ids as data (R1 a plan's result, K50 a chip); a citation is in parentheses or opens a comment.
@@ -687,7 +653,7 @@ class Docs(unittest.TestCase):
         readme, goals = (ROOT / "README.md").read_text(), (ROOT / "GOALS.md").read_text()
         self.assertLess(readme.index("| Without fium | With fium |"), readme.index("## Install"))
         use = readme[readme.index("## Use"):]
-        self.assertEqual(re.findall(r"^- \*\*(\w+)\.\*\*", use, re.M), ["Start", "Finish", "Learn", "Improve", "Discover"])
+        self.assertEqual(re.findall(r"^- \*\*(\w+)\.\*\*", use, re.M), ["Start", "Finish", "Learn", "Improve"])
         self.assertIn("Start something and finish it", goals)
         self.assertIn("never because it feels done", goals)
         self.assertNotIn("sryo project", goals, "fium is for your projects, as the README says")
@@ -703,7 +669,7 @@ class Docs(unittest.TestCase):
         self.assertIn("https://raw.githubusercontent.com/sryo/fium/main/install.sh | bash", install, "Install is install.sh's one-liner")
         self.assertIn('link "$FIUM_DIR/fium" "$bin_dir/fium"', (ROOT / "install.sh").read_text(),
                       "install.sh puts fium on PATH, so bare `fium` runs anywhere")
-        for doc in ("README.md", "SKILL.md", "loop.md", "across.md", "discover.md"):
+        for doc in ("README.md", "SKILL.md", "loop.md", "across.md"):
             calls = re.sub(r"(?m)^ln -sfn .*\n", "", (ROOT / doc).read_text())
             self.assertNotIn("fium/fium", calls, f"{doc} calls fium by path; one spelling, the one Install sets up")
 
@@ -721,20 +687,6 @@ class Docs(unittest.TestCase):
         subs = next(x for x in learn.parser()._actions if x.choices).choices
         for s in subs:
             self.assertRegex(skill, rf"`[^`]*\b{s}`", f"fium learn {s}")
-
-    def test_discover_briefs_each_user_with_only_what_they_have_and_keeps_what_reproduces(self):
-        # A persona study told every user what to probe, so three agreeing was one brief; one logged a dead
-        # feature as working, minutes and scores were invented, and a rerun rewrote the story with no row to compare.
-        doc = (ROOT / "discover.md").read_text()
-        self.assertIn("only what that user starts with", doc)
-        self.assertIn("never a list of things to probe", doc)
-        self.assertIn("gives up", doc, "a user who quits is a result, with the step")
-        self.assertIn("No minutes, scores or feelings", doc)
-        self.assertIn("Re-run every finding yourself", doc)
-        self.assertIn("~/.fium/discover/<repo>/findings.jsonl", doc, "verbatim output carries home paths, so rows stay out of git")
-        self.assertIn("fixed or still there", doc)
-        self.assertIn("Never inside a run", doc)
-        self.assertRegex((ROOT / "SKILL.md").read_text(), r"(?m)^## Discover\n.*`discover\.md`")
 
     def test_goals_name_their_users_by_where_they_come_from(self):
         parts = ("comes from", "job", "starts with", "gives up when")

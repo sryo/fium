@@ -47,13 +47,8 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
 ## Loop
 To improve a project's numbers unattended (try, measure, keep or revert, repeat), read `loop.md` beside this file and follow it.
 
-## Discover
-To see whether a project's users can do what its goals promise, read `discover.md` beside this file and follow it.
-
 ## Learn from past sessions (S)
 After a working day or a live run, mine what agents actually did. `fium learn mine`, then `digest`, reads the project's transcripts, plus what `learn.json` adds (`fium learn --help`). `keep` keeps each fix as a lesson `replay` checks; `check` gates a fix. Fix the top clusters test-first, so each fix lands as a check (W2), placed where the failure happens (S1).
 
 ## Across repos
 For one goal across several repos (`/fium across <goal>`), read `across.md` beside this file and follow it. Even in one repo, `fium grep <name>` finds a name's users in every repo before you rename or remove it, and `fium status` shows each repo's branches.
-
-To improve fium itself, propose rule or template changes from `fium survey` to the user.

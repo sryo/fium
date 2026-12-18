@@ -234,22 +234,6 @@ def check_readme(root):
     return out
 
 
-def check_agent_docs(root, parsed):
-    out = []
-    agents = root / "AGENTS.md"
-    # A project with goals tells its agents how a change is judged done, so no session falls back on an older way.
-    if agents.is_file() and parsed and parsed[1]:
-        text = agents.read_text()
-        old = sorted({w for t in re.findall(r"fium compare[^\n]*?(--since|--price)|(--house)\b|^(Price:)", text, re.M) for w in t if w})
-        if old:
-            out.append(finding("K3", "warn", "AGENTS.md", f"judges a change the old way ({', '.join(old)})",
-                               "say a change is done when `fium done` says so, and drop the old way"))
-        elif "fium done" not in text:
-            out.append(finding("K3", "warn", "AGENTS.md", "doesn't say a change is judged with fium done",
-                               "add where it says how to test: a change is done when `fium done` says so"))
-    return out
-
-
 def is_test(name):
     # A test file: under test/ or tests/, or named for one.
     return bool({"test", "tests"} & set(Path(name).parts)) or "test" in Path(name).name
@@ -364,24 +348,6 @@ def base_branch(repo, base=None):
     return base or next((b for b in ("main", "master") if not git(repo, "rev-parse", "-q", "--verify", b).returncode), "HEAD")
 
 
-def check_tested_fixes(root, n=20):
-    # W2 asks for the failing test first; git can only see whether a fix shipped with any test at all.
-    log = git(root, "log", "--no-merges", f"-{n}", "--name-only", "--format=%x00%h %s").stdout
-    out = []
-    for entry in log.split("\0")[1:]:
-        head, *files = [l for l in entry.splitlines() if l]
-        if not re.search(r"\bfix(e[sd])?\b", head, re.I):
-            continue
-        tested = any(map(is_test, files))
-        code = any(Path(f).suffix in CODE_EXT and not SKIP_DIRS & set(Path(f).parts) for f in files)
-        if code and not tested:
-            out.append(finding("W2", "warn", "git log", f"{head}: no test changed",
-                               "land a fix with a test that fails on the bug without it"))
-    return out
-
-
-# What a project's pages use to make sound, and what a test's browser does so it stays silent. Playwright mutes
-# Chromium (--mute-audio) but has no way to mute WebKit or Firefox, which play through the Mac's speakers even headless.
 SOUNDS = {"speechSynthesis": (r"speechSynthesis", r"SpeechSynthesis\.prototype\.speak|speechSynthesis\.speak\s*="),
           "AudioContext": (r"\bAudioContext\b", r"AudioNode\.prototype\.connect|AudioContext\s*="),
           "audio and video": (r"new Audio\(|<(audio|video)\b", r"HTMLMediaElement\.prototype")}
@@ -420,6 +386,6 @@ def check(root):
     root = Path(root).resolve()
     goals = root / "GOALS.md"
     parsed = metrics_table(goals.read_text()) if goals.is_file() else None
-    return (check_files(root) + check_template_text(root) + check_goals(root, parsed) + check_readme(root) + check_agent_docs(root, parsed)
-            + check_tested_fixes(root) + check_quiet(root) + check_errors(root))
+    return (check_files(root) + check_template_text(root) + check_goals(root, parsed) + check_readme(root)
+            + check_quiet(root) + check_errors(root))
 

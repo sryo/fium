@@ -15,7 +15,7 @@ class Bench(unittest.TestCase):
                                                  capture_output=True, text=True)
             self.assertEqual(run("r.json").returncode, 0)
             m = json.loads(Path(t, "o.json").read_text())["metrics"]
-            self.assertEqual((m["asks"]["samples"], m["asks_early"]["samples"]), ([2], [0]))
+            self.assertEqual(m["asks"]["samples"], [2])
             self.assertIn("no_records:", run("none.json").stderr)
 
     def test_writes_a_stamped_run_in_the_price_format(self):

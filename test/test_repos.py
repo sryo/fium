@@ -1,5 +1,6 @@
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_check import README, make
 
 FIUM = Path(__file__).resolve().parent.parent / "fium"
@@ -54,10 +55,6 @@ class Status(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
-    def campaign(self, repos):
-        (self.home / "campaigns").mkdir(parents=True, exist_ok=True)
-        (self.home / "campaigns" / "c1.json").write_text(json.dumps({"repos": repos}))
-
     def test_base_is_the_branch_the_main_checkout_is_on(self):
         s = self.status()
         self.assertEqual(s["aa"]["base"], "main")
@@ -76,41 +73,11 @@ class Status(unittest.TestCase):
         self.assertEqual(s["aa"]["dirty"], 1)
         self.assertEqual(s["bb"]["dirty"], 0)
 
-    def test_campaign_reruns_each_branch_test_command_at_its_tip(self):
-        self.campaign({"aa": ["wip", "bad"]})
-        s = self.status("--campaign", "c1")
-        wip, bad = s["aa"]["branches"]["wip"]["test"], s["aa"]["branches"]["bad"]["test"]
-        self.assertEqual(wip["exit"], 0)
-        self.assertEqual(wip["commit"], git(self.wt, "rev-parse", "HEAD").strip())
-        self.assertNotEqual(bad["exit"], 0)
-
-    def test_campaign_prints_cleanup_only_for_its_merged_branches(self):
-        self.campaign({"aa": ["feat", "wip"], "bb": ["old"]})
-        r = self.run_fium("status", str(self.docs), "--campaign", "c1")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"git -C {self.aa.resolve()} branch -d feat", r.stdout)
-        self.assertIn(f"git -C {self.bb.resolve()} branch -d old", r.stdout)
-        self.assertNotIn("branch -d wip", r.stdout)
-        self.assertNotIn("branch -d bad", r.stdout)
-
-    def test_a_merged_branch_in_a_worktree_gets_its_worktree_removed_first(self):
-        git(self.aa, "merge", "-q", "--ff-only", "wip")
-        self.campaign({"aa": ["wip"]})
-        out = self.run_fium("status", str(self.docs), "--campaign", "c1").stdout
-        rm, delete = out.index(f"worktree remove {self.wt.resolve()}"), out.index("branch -d wip")
-        self.assertLess(rm, delete)
-
     def test_never_writes_to_a_repo(self):
         before = [git(r, "status", "--porcelain") + git(r, "branch") for r in (self.aa, self.bb)]
-        self.campaign({"aa": ["feat", "wip", "bad"], "bb": ["old"]})
-        self.status("--campaign", "c1")
+        self.status()
         after = [git(r, "status", "--porcelain") + git(r, "branch") for r in (self.aa, self.bb)]
         self.assertEqual(before, after)
-
-    def test_unknown_campaign_names_where_it_looked(self):
-        r = self.run_fium("status", str(self.docs), "--campaign", "nope")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn(str(self.home / "campaigns" / "nope.json"), r.stderr)
 
     def test_a_symlinked_repo_is_listed_once(self):
         (self.docs / "zz").symlink_to(self.aa)
@@ -127,49 +94,12 @@ class Status(unittest.TestCase):
         self.assertNotIn("w.txt", r.stdout)
 
 
-class Survey(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.docs = Path(self.tmp.name)
-        for i, name in enumerate(("aa", "bb", "cc")):
-            root = self.docs / name
-            root.mkdir()
-            readme = README.replace("demo", name) + "\n## Troubleshooting\nRestart it.\n"
-            agents = f"# {name}\n\n## Test\nmake test\nA change is done when `fium done` says so.\n" + ("\n## Bench\nrun it\n" if i < 2 else "")
-            make(root, **{"README.md": readme, "AGENTS.md": agents, "LICENSE": None if i == 2 else "x\n"})
-            git(root, "init", "-q"); git(root, "config", "user.email", "a@b"); git(root, "config", "user.name", "a")
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "move CLAUDE.md to a symlink (F2)" if i == 0 else "init")
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def survey(self, *more):
-        r = subprocess.run([sys.executable, str(FIUM), "survey", "--json", str(self.docs), *more], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)
-
-    def test_counts_failures_per_rule_and_passing_repos(self):
-        s = self.survey()
-        self.assertEqual(s["repos"], 3)
-        self.assertEqual(s["passing"], 2)
-        self.assertEqual(s["failures"], {"F1": 1})
-
-    def test_sections_most_repos_add_to_a_template_are_drift(self):
-        s = self.survey()
-        self.assertEqual(s["drift"], {"README.md": {"troubleshooting": 3}})
-        self.assertEqual(self.survey("--min", "2")["drift"]["AGENTS.md"], {"bench": 2})
-
-    def test_cited_and_never_cited_rules(self):
-        s = self.survey()
-        self.assertEqual(s["cited"], {"F2": 1})
-        self.assertIn("K4", s["uncited"])
-        self.assertNotIn("F2", s["uncited"])
-
-    def test_never_writes_to_a_repo(self):
-        self.survey()
-        for name in ("aa", "bb", "cc"):
-            self.assertEqual(git(self.docs / name, "status", "--porcelain"), "")
+class Cut(unittest.TestCase):
+    def test_what_no_project_used_is_gone(self):
+        fium = str(Path(__file__).resolve().parent.parent / "fium")
+        run = lambda *a: subprocess.run([sys.executable, fium, *a], capture_output=True, text=True)
+        self.assertEqual(run("survey").returncode, 2)
+        self.assertNotIn("--campaign", run("status", "--help").stdout)
 
 
 if __name__ == "__main__":
