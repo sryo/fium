@@ -804,9 +804,9 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
     for i in items:
         # A command a row ran here already says the same thing again.
         x = results[i["what"]] = edited.get(i["cmd"]) or raw.get(i["cmd"]) or execute(i["cmd"], repo)
-        if not x["code"] and i.get("bug") and (old := lost(repo, i.get("tests", {}))):
+        if not x["code"] and i.get("bug") and (edited_since := lost(repo, i.get("tests", {}))):
             # A bug's test changed since it was recorded: it passes as it was, or the bug isn't fixed.
-            with with_old(repo, old) as wt:
+            with with_old(repo, edited_since) as wt:
                 x = results[i["what"]] = execute(i["cmd"], wt)
         tail = (x["out"] + x["err"]).strip().splitlines()[-1:] or [""]
         print(f"  {'met' if not x['code'] else 'not met':>9}  {i['what']}" + (f": {tail[0][:80]}" if x["code"] else ""))

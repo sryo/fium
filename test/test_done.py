@@ -675,6 +675,14 @@ json.dump(run, open("run.json", "w"))
         for extra in (("--start",), ("--ok", "fine"), ("--needs", "log lines", "x"), ("--by-hand", "screens", "looked")):
             self.assertIn("bad_args", bug("more", "false", *extra)[1], extra)
 
+    def test_w3_a_fixed_bug_is_judged_without_a_crash(self):
+        self.base(**{"tool.py": "print(1)\n"})
+        self.bare("--bug", "prints 3", "python3 tool.py | grep -q 3")
+        self.write(**{"tool.py": "print(3)\n"})
+        out = self.done("--costly")[1]
+        self.assertNotIn("Traceback", out)
+        self.assertIn("met  prints 3", out)
+
     def test_w3_a_bug_is_recorded_with_no_contract_and_is_not_one(self):
         code, out = self.bare("--bug", "a second install leaves it off", "test -f fixed.txt")
         self.assertEqual(code, 0, out)
