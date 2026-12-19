@@ -232,7 +232,7 @@ def agree(repo, sha, expect, left_out, print=print):
     f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "items": [{"what": w, "cmd": c} for w, c in expect] + bugs,
                              "left_out": [x for x in left_out if x.lower() != "none"],
                              # The tests as agreed: one changed later still has to pass as it was.
-                             "tests": {t: (repo / t).read_text(errors="ignore") for t in changed_files(repo, sha, TESTS) if (repo / t).is_file()}}))
+                             "tests": as_agreed(repo, sha, [c for _, c in expect])}))
     save_verdict(repo, None, [], unmet=[w for w, _ in expect] + [i["what"] for i in bugs], base=sha)
     print(f"fium done --start: the contract, against {sha[:7]}: {'; '.join(w for w, _ in expect)}")
     return 0
@@ -251,7 +251,7 @@ def bug(repo, sha, pairs, print=print):
         print(f"name_taken: {'; '.join(taken)} is a result this change already agreed: give the bug its own words")
         return 1
     # Its test as it reads now: changed later, it still has to pass as recorded. Recorded again, its command is replaced.
-    tests = {t: (repo / t).read_text(errors="ignore") for t in changed_files(repo, sha, TESTS) if (repo / t).is_file()}
+    tests = as_agreed(repo, sha, [c for _, c in pairs])
     have["items"] = [i for i in have["items"] if i["what"] not in new] + [{"what": w, "cmd": c, "bug": True, "tests": tests} for w, c in pairs]
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
@@ -266,8 +266,25 @@ def bug(repo, sha, pairs, print=print):
 
 
 def lost(repo, tests):
-    # The test files that no longer hold every line they were agreed with.
+    # The agreed files that no longer hold every line they were agreed with. One that gained lines is a test being written.
     return {t: {"text": text} for t, text in tests.items() if not (repo / t).is_file() or set(text.splitlines()) - set((repo / t).read_text(errors="ignore").splitlines())}
+
+
+def as_agreed(repo, sha, cmds):
+    # What judges a result, as agreed: the test files this change touched and, of the files a command names (by path or
+    # dotted module), those in a test folder or new with the change. Code that was already there is what a change edits.
+    words = [w for c in cmds for w in re.findall(r"[\w./-]+", c)]
+    words += ["/".join(w.split(".")[:n]) + ".py" for w in words for n in range(1, w.count(".") + 2)]
+    judges = {l for a in (("diff", "--name-only", "--diff-filter=A", sha), ("ls-files", "--others", "--exclude-standard"), ("ls-files", "--", *TESTS))
+              for l in git(repo, *a).stdout.splitlines()}
+    return {t: (repo / t).read_text(errors="ignore") for t in dict.fromkeys([*changed_files(repo, sha, TESTS), *words]) if t in judges and (repo / t).is_file()}
+
+
+def owed(repo, sha):
+    # The results this change agreed that don't pass here now, but for one the user agreed can wait.
+    f, yes = contract_file(repo, sha), agreed(repo, sha)[1]
+    waits = lambda i: not i.get("bug") and f"{i['what']}: {yes['needs'].get(i['what'])}" in yes["given"]
+    return [i["what"] for i in (json.loads(f.read_text())["items"] if f.exists() else []) if not waits(i) and execute(i["cmd"], repo)["code"]]
 
 
 def changed_files(repo, sha, specs=(".",)):
@@ -512,16 +529,27 @@ def started_file(repo):
     return runs_dir(repo) / "started.json"
 
 
-def change_base(repo, branch):
+def on_branch(repo):
+    return git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+
+
+def change_base(repo, branch, carry="pin"):
     # Where this change started. On the base branch itself, merge-base is HEAD, so a commit would drop the contract, the
     # by-hand notes and the live befores kept for the old one: the base --start saw holds while it's an ancestor of HEAD,
     # until a verdict says the change can merge.
     mb = git(repo, "merge-base", branch, "HEAD").stdout.strip()
     f = started_file(repo)
-    pin = (json.loads(f.read_text()) if f.exists() else {}).get(str(repo))
+    have = json.loads(f.read_text()) if f.exists() else {}
+    pin = have.get(str(repo))
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     if pin and mb == head and not git(repo, "merge-base", "--is-ancestor", pin, "HEAD").returncode:
         return pin
+    if carry and pin and pin != mb and have.get(f"{repo}:branch") == on_branch(repo) and (carry == "copy" or not git(repo, "merge-base", "--is-ancestor", pin, mb).returncode):
+        # The base moved on under an open change on its own branch (merged in, or a later one named): what it agreed, was
+        # OK'd and was looked at moves with it, and so does where it started unless the later base was only named (--base).
+        for kind in (f"-{checkout(repo)}.contract.json", ".contract.json", f"-{checkout(repo)}.agreed.json", ".hand.json", ".live.json"):
+            was, now = (runs_dir(repo) / f"done-{s}{kind}" for s in (pin, mb)); was.exists() and not now.exists() and now.write_text(was.read_text())
+        carry == "pin" and pin_base(repo, mb)
     return mb
 
 
@@ -529,9 +557,9 @@ def pin_base(repo, sha):
     f = started_file(repo)
     have = json.loads(f.read_text()) if f.exists() else {}
     if sha:
-        have[str(repo)] = sha
+        have.update({str(repo): sha, f"{repo}:branch": on_branch(repo)})
     else:
-        have.pop(str(repo), None)
+        have.pop(str(repo), None), have.pop(f"{repo}:branch", None)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(have))
 
@@ -549,7 +577,7 @@ def done_main(a):
         sys.exit("bad_args: --bug records a bug and nothing else: run it alone, then fium done")
     if a.start and a.skip_live:
         sys.exit("bad_args: --start measures live rows; run done --skip-live without --start")
-    sha = change_base(repo, branch)
+    sha = change_base(repo, branch, "copy" if a.base else "pin")
     if a.start:
         pin_base(repo, sha)
         sys.exit(start(repo, sha, a.expect or (), a.left_out or ()))
@@ -783,9 +811,9 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         mine = measure(edited[c], label[c])
         counted = {n: m for n, m in mine["metrics"].items() if n == "tests passing"}
         here[c] = {**here[c], "metrics": {**mine["metrics"], **here[c]["metrics"], **counted}, "limits": {**mine["limits"], **here[c]["limits"]}} if mine["ok"] else mine
-        was, newer[c] = here[c]["limits"], mine
-        raised.update({n: v for n, v in mine["limits"].items() if c not in cant and n in was and n in mine["metrics"]
-                       and (v > was[n] if mine["metrics"][n].get("dir", "lower") == "lower" else v < was[n])})
+        limit, newer[c] = here[c]["limits"], mine
+        raised.update({n: v for n, v in mine["limits"].items() if c not in cant and n in limit and n in mine["metrics"]
+                       and (v > limit[n] if mine["metrics"][n].get("dir", "lower") == "lower" else v < limit[n])})
     # A change is held to the base's caps, never to ones it wrote itself (K5): a new Caps line waits on the user's word.
     caps, wrote = (parse_caps(base_goals) if base_goals else parse_caps(goals)), parse_caps(goals)
     let = yes["grew"]

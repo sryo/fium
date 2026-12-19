@@ -127,6 +127,26 @@ class Keep(Repo):
             self.assertIn(said, out, "the log says what was tried and why it stayed or went")
         self.assertEqual([json.loads(r)["files"] for r in self.log()], [["tool.py"], ["tool.py"]], "each attempt remembers what it touched")
 
+    def test_an_attempt_after_a_keep_is_parked_while_the_change_owes_a_result(self):
+        self.assertEqual(self.attempt("drop a line", **{"tool.py": "a\nb\n"})[1], "keep")
+        r = subprocess.run([sys.executable, str(FIUM), "done", "--bug", "empty input crashes", "test -f fixed.txt"], capture_output=True, text=True, cwd=self.d, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        code, last, out = self.attempt("drop another", **{"tool.py": "a\n"})
+        self.assertEqual((code, last), (1, "park"), out)
+        self.commit("fix it", **{"fixed.txt": "x"})
+        self.assertEqual(self.attempt("drop the last", **{"tool.py": ""})[1], "keep")
+
+    def test_a_parked_attempt_names_what_is_owed_and_a_result_the_user_let_wait_parks_nothing(self):
+        done = lambda *a: subprocess.run([sys.executable, str(FIUM), "done", *a], capture_output=True, text=True, cwd=self.d, env=self.env)
+        done("--start", "--expect", "key works", "test -f key.txt", "--left-out", "none")
+        done("--needs", "key works", "the API key", "--ok", "it can wait")
+        self.assertEqual(self.attempt("drop a line", **{"tool.py": "a\nb\n"})[1], "keep")
+        self.assertEqual(self.attempt("drop another", **{"tool.py": "a\n"})[1], "keep", "the user agreed it can wait")
+        done("--bug", "empty input crashes", "test -f fixed.txt")
+        code, last, out = self.attempt("drop the last", **{"tool.py": ""})
+        self.assertEqual(last, "park", out)
+        self.assertIn("empty input crashes", out, "it says what the change still owes")
+
     def test_a_cut_that_leaves_every_other_number_the_same_is_kept(self):
         code, last, out = self.attempt("drop a line", **{"tool.py": "a\nb\n"})
         self.assertEqual((code, last), (0, "keep"), out)

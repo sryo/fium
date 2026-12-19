@@ -19,13 +19,13 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
    templates/GOALS.md suggests headings; write them in the project's language.
 
    Then the README: why you'd want it and how you use it (R).
-4. Before the first feature, set up `bench/` so it writes a run in the run format (K1); `fium done` measures it at the base and now.
+4. Before the first feature, set up `bench/` so it writes a run in the run format (K1).
 5. Build every promise README and GOALS make, each measured (W3).
 6. A UI repo can add DESIGN.md (templates/DESIGN.md); figma-cdp reads it as the source.
 7. Run `fium check .` until it's clean. Commit in the repo's style, with no attribution lines (C1).
 
 ## Bring an existing project in
-1. Run `fium check <repo>` and fix the errors one commit at a time. These are moves and docs only, with no behaviour changes:
+1. Run `fium check <repo>` and fix the errors one commit at a time. Moves and docs only, no behaviour changes:
    - CLAUDE.md → symlink
    - write GOALS.md from what AGENTS.md and the code already say
    - trim the README to why and how
@@ -40,15 +40,15 @@ The rules are in `~/Documents/fium/RULES.md`. Read them first. Cite rule ids (P1
 ## Judge a change
 1. The plan predicts the numbers the change moves (W1).
 2. Run `fium done` in the repo you changed, once per tree, and read all its output; never pipe it through grep or tail. It shows only what moved; `--full` shows every row, and `--last` reprints the last verdict without measuring. Record each by-hand row it lists, one `--by-hand` per row: `fium done --by-hand "<row words>" "<what you saw>"`. Agent evals run only with `fium done --costly`, after stating their tokens and reps (L1) and predicting each verdict, for the tasks `fium affects <base>..HEAD` names (L2).
-3. Exit 0: done, land it (K3). Exit 1: your move, so keep going without asking: make each row run clean, add the one missing, look at what's by hand. A bug you find on the way is yours too: `fium done --bug "<what>" "<test that fails on it>"`, then fix it. Only for a credential, a device or a fact the user alone has: `fium done --needs "<result or row>" "<what>"`. Exit 3: only their decisions are left. Simplify a number past its cap first; if it can't be without lowering quality, ask about everything left in one question, with the numbers and why you can't settle it, then `fium done --ok "<their words>"`. Never cross a limit.
-4. A sibling linked in (`file:../x`) is the same at the base and now, so a repo that uses it can't judge a change to it; that change is judged in the sibling's own repo, by its row that runs its users.
+3. Exit 0: done, land it (K3). Exit 1: your move, so keep going without asking: make each row run clean, add the one missing, look at what's by hand. A bug found on the way is yours too: `fium done --bug "<what>" "<failing test>"`, then fix it. Only for a credential, a device or a fact the user alone has: `fium done --needs "<result or row>" "<what>"`. Exit 3: only their decisions are left. Simplify a number past its cap first; if it can't be without lowering quality, ask about everything left in one question, with the numbers and why you can't settle it, then `fium done --ok "<their words>"`. Never cross a limit.
+4. A change to a sibling linked in (`file:../x`) is judged in the sibling's own repo, by its row that runs its users: here it reads the same at the base and now.
 5. `fium compare <base-run> <run>` judges two runs directly. A stale verdict means the run measured another commit or a dirty tree (K2).
 
 ## Loop
-To improve a project's numbers unattended (try, measure, keep or revert, repeat), read `loop.md` beside this file and follow it.
+To improve a project's numbers unattended (try, measure, keep or revert, repeat), read and follow `loop.md` beside this file.
 
 ## Learn from past sessions (S)
-After a working day or a live run, mine what agents actually did. `fium learn mine`, then `digest`, reads the project's transcripts, plus what `learn.json` adds (`fium learn --help`). `keep` keeps each fix as a lesson `replay` checks; `check` gates a fix. Fix the top clusters test-first, so each fix lands as a check (W2), placed where the failure happens (S1).
+After a working day or a live run: `fium learn mine`, then `digest`, reads what agents did in the project's transcripts, plus what `learn.json` adds (`fium learn --help`). `keep` keeps each fix as a lesson `replay` checks; `check` gates a fix. Fix the top clusters test-first, so each fix lands as a check (W2), placed where the failure happens (S1).
 
 ## Across repos
-For one goal across several repos (`/fium across <goal>`), read `across.md` beside this file and follow it. Even in one repo, `fium grep <name>` finds a name's users in every repo before you rename or remove it, and `fium status` shows each repo's branches.
+For one goal across several repos (`/fium across <goal>`), read and follow `across.md` beside this file. Even in one repo, `fium grep <name>` finds a name's users in every repo before you rename or remove it, and `fium status` shows each repo's branches.

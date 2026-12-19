@@ -795,6 +795,65 @@ json.dump(run, open("run.json", "w"))
         self.write(**{"ok.txt": "x"})
         self.assertIn("Left out or simulated: nothing, by the agreed plan", self.done()[1])
 
+    def test_w2_an_agreed_test_made_to_pass_without_the_result_is_held(self):
+        passes_if = lambda f: f"import os, sys\nsys.exit(0 if os.path.exists('{f}') else 1)\n"
+        (self.d / "test").mkdir()
+        self.base(**{"test/test_old.py": passes_if("o.txt")})
+        self.write(**{"test/test_a.py": passes_if("a.txt"), "repro.sh": "test -f s.txt\n"})
+        code, out = self.bare("--start", "--expect", "a parses", "python3 test/test_a.py", "--expect", "s sorts", "sh repro.sh",
+                              "--expect", "o opens", "python3 -m test.test_old")
+        self.assertEqual(code, 0, out)
+        self.write(**{"a.txt": "", "s.txt": "", "o.txt": "", "test/test_more.py": "pass\n"})
+        self.assertNotIn("the test agreed for", self.done("--costly")[1], "more tests beside the agreed ones hold nothing")
+        for f in ("a.txt", "s.txt", "o.txt"):
+            (self.d / f).unlink()
+        self.write(**{"repro.sh": "exit 0\n", "test/test_old.py": "pass\n"})
+        code, out = self.done("--costly")
+        for r, how in (("s sorts", "a script outside the test folders"), ("o opens", "a test that was there before")):
+            self.assertIn(f"the test agreed for {r}, which fails as it was agreed", out, how)
+        self.assertEqual(code, 1, "a parses isn't met\n" + out)
+
+    def test_k3_merging_the_base_in_keeps_what_the_change_agreed(self):
+        self.git("checkout", "-qb", "ch")
+        self.bare("--start", "--expect", "ok written", "test -f ok.txt")
+        self.write(**{"m.py": "print(4)"}); self.git("commit", "-qam", "work")
+        self.git("checkout", "-q", "main"); self.write(**{"other.txt": "x"}); self.git("add", "."); self.git("commit", "-qm", "meanwhile")
+        self.git("checkout", "-q", "ch"); self.git("merge", "-q", "--no-edit", "main")
+        code, out = self.done("--costly")
+        self.assertIn("not met  ok written", out, "the base moved on; what was agreed did not")
+        self.assertEqual(code, 1, out)
+        code, out = self.done("--costly", "--base", "HEAD~1")
+        self.assertIn("not met  ok written", out, "nor does naming a later base drop it")
+
+    def test_w2_code_a_command_names_is_what_the_change_edits_not_its_judge(self):
+        self.base(**{"tool.py": "print(1)\n"})
+        self.bare("--start", "--expect", "prints 2", "python3 tool.py | grep -q 2")
+        self.bare("--bug", "prints 3", "python3 tool.py | grep -q 3")
+        self.write(**{"tool.py": "print(23)\n"})
+        code, out = self.done("--costly")
+        self.assertNotIn("Traceback", out)
+        self.assertIn("met  prints 3", out)
+        self.assertNotIn("not met", out)
+        self.assertNotIn("the test agreed for", out)
+
+    def test_k3_what_a_change_agreed_follows_its_own_branch_only(self):
+        from done import change_base, runs_dir
+        self.git("checkout", "-qb", "one")
+        self.bare("--start", "--expect", "a written", "test -f a.txt")
+        self.write(**{"m.py": "print(4)"}); self.git("commit", "-qam", "work")
+        def meanwhile(n):
+            self.git("checkout", "-q", "main"); self.write(**{f"other{n}.txt": "x"}); self.git("add", "."); self.git("commit", "-qm", "meanwhile")
+        meanwhile(1); self.git("checkout", "-q", "one"); self.git("merge", "-q", "--no-edit", "main")
+        kept = lambda: sorted(p.name for p in runs_dir(self.d.resolve()).iterdir())
+        before = kept()
+        change_base(self.d.resolve(), "main", carry=False)
+        self.assertEqual(kept(), before, "a turn-end check writes nothing")
+        self.assertEqual(self.done("--costly", "--needs", "a written", "the API key")[0], 3)
+        meanwhile(2); self.git("checkout", "-q", "one"); self.git("merge", "-q", "--no-edit", "main")
+        self.assertEqual(self.done("--costly")[0], 3, "what was recorded after the first merge is kept at the second")
+        meanwhile(3); self.git("checkout", "-qb", "two"); self.write(**{"m.py": "print(3)"}); self.git("commit", "-qam", "other work")
+        self.assertNotIn("a written", self.done("--costly")[1], "another change from a later base agreed nothing")
+
     def test_k3_a_commit_on_main_is_judged_against_where_the_change_started(self):
         self.bare("--start", "--expect", "ok written", "test -f ok.txt")
         self.write(**{"m.py": "print(7)", "ok.txt": "x"})

@@ -89,6 +89,10 @@ def attempt(repo, a, base, branch, anchor, changes, feature=None):
     size = lambda rev, f: int(git(repo, "cat-file", "-s", f"{rev}:{f}").stdout.strip() or 0)
     cut = sum(size("HEAD", f) - size(base, f) for _, f in changes) < 0
     res = done(repo, base, branch, a.costly)
+    if (sha := done_module.change_base(repo, branch)) != base:
+        # Judged against the last keep, an attempt still answers for what its change agreed and hasn't reached.
+        res["unmet"] = [*res["unmet"], *(owe := done_module.owed(repo, sha))]
+        owe and print(f"This change still owes: {'; '.join(owe)}.")
     if feature:
         # fium done still holds the whole change for what's looked at by hand or costly; an idea for it isn't parked on them.
         res.update(unseen=[], pending=[], unshown=[])

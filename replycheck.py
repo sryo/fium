@@ -127,7 +127,7 @@ def open_items(cwd, session=None):
     from check import base_branch
     from done import change_base, tree_key
     here = top(cwd or ".")
-    unmet = v["unmet"] if v.get("unmet") and change_base(here, base_branch(here)) == v.get("base") else []
+    unmet = v["unmet"] if v.get("unmet") and change_base(here, base_branch(here), carry=False) == v.get("base") else []
     return unmet + ([f"{b} (broke or crossed a limit)" for b in v["broke"]] if v.get("broke") and v.get("tree") == tree_key(here) else [])
 
 
