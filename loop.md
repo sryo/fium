@@ -22,7 +22,7 @@ The user's yes covers every run in the loop, so each run needn't state its cost 
 ## 3. Each attempt
 1. `fium try`: read the past attempts, and why the ones that touched the same files were dropped.
 2. Make one change, predict its verdict (W1), commit.
-3. `fium try "<idea>"`, with `--target <metric>` when it adds. Rows checked by hand wait for `fium done`, and so does a costly row whose goal another row measured. Add `--costly` when `park` names one, only for the tasks `fium affects` names (L2).
+3. `fium try "<idea>"`, with `--target <metric>` when it adds. Rows checked by hand wait for `fium done`, and so does a costly row, or a live one that can't run now, whose goal another row measured. Add `--costly` when `park` names one, only for the tasks `fium affects` names (L2).
 4. `confirm`: `fium try --confirm --costly`.
 5. `retest`: run it once more with more reps. Anything but `keep`: `git reset --hard` to the last keep.
 

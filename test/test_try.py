@@ -257,6 +257,19 @@ class Later(Repo):
         self.assertEqual(last, "park", "nothing else says goal 2 still holds\n" + out)
         self.assertIn("mistakes", out.strip().splitlines()[-2], "the reason names what it needs")
 
+    def test_a_live_row_that_cant_run_now_waits_for_done_only_when_its_goal_was_measured(self):
+        self.rows("1 | windows left | live | live: `echo the user is here >&2; exit 2`")
+        code, last, out = self.attempt("drop a line", **{"tool.py": "a\nb\n"})
+        self.assertEqual(last, "keep", out)
+        self.assertIn("Couldn't measure: windows left", out, "it still says what fium done will ask for")
+        self.rows("2 | windows left | live | live: `exit 2`")
+        self.assertEqual(self.attempt("drop two", **{"tool.py": "a\n"})[1], "park", "nothing else says goal 2 still holds")
+
+    def test_a_live_row_read_before_that_breaks_now_is_a_crash(self):
+        self.rows("1 | windows left | live | live: `cat tool.py >/dev/null && test ! -f broken && echo 0`")
+        subprocess.run([sys.executable, str(FIUM), "done", "--start"], capture_output=True, cwd=self.d, env=self.env)
+        self.assertEqual(self.attempt("drop a line", **{"tool.py": "a\nb\n", "broken": "x"})[1], "crash")
+
     def test_a_keeps_live_reading_is_the_next_attempts_before(self):
         mem = Path(self.tmp.name) / "mem"
         self.rows(f"2 | memory | live | live: `cat {mem}`")
