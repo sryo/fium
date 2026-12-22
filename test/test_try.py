@@ -265,6 +265,11 @@ class Later(Repo):
         self.rows("2 | windows left | live | live: `exit 2`")
         self.assertEqual(self.attempt("drop two", **{"tool.py": "a\n"})[1], "park", "nothing else says goal 2 still holds")
 
+    def test_a_command_two_goals_share_measures_both(self):
+        self.rows("1 | it works | t.py | `python3 -c 'print(1)'`", "2 | it works for others | t.py | `python3 -c 'print(1)'`", "2 | windows left | live | live: `exit 2`")
+        code, last, out = self.attempt("drop a line", **{"tool.py": "a\nb\n"})
+        self.assertEqual(last, "keep", "its number shows under goal 1, and it ran for goal 2 too\n" + out)
+
     def test_a_live_row_read_before_that_breaks_now_is_a_crash(self):
         self.rows("1 | windows left | live | live: `cat tool.py >/dev/null && test ! -f broken && echo 0`")
         subprocess.run([sys.executable, str(FIUM), "done", "--start"], capture_output=True, cwd=self.d, env=self.env)

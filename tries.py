@@ -63,7 +63,7 @@ def outcome(res, target, cut=False):
         return "discard", moved(res)
     # What's looked at by hand waits for fium done. So does a costly row, or a live one that can't run now, unless
     # nothing else measured its goal here.
-    judged = {v["goal"] for v in vs.values()}
+    judged = {v["goal"] for v in vs.values()} | {r["goal"] for r in res["rows"] if r["from"] in ("kept base", "measured now")}
     wait = {r["row"] for r in res["rows"] if r["goal"] in judged}
     late = [x for x in res["pending"] + [u for u in res["unmeasured"] if " (live: " in u] if x.split(" (live: ")[0] in wait]
     if owed := [x for k in ("unmet", "unmeasured", "unshown", "unbuilt", "judge", "dropped", "needs", "pending") for x in res[k] if x not in late]:
