@@ -77,8 +77,8 @@ def measure(raw, name):
         for n in out["no_number"]:
             del out["metrics"][n]
     elif re.match(r"-?\d+(\.\d+)?(\s|$)", last) and not re.match(r"\d+ passed", last):
-        # Its kind, for the row's cap, comes from the row's words: bytes, time, tokens, else a count.
-        kind = next((k for k, w in (("bytes", r"bytes|\bKB\b|\bMB\b"), ("time", r"\bms\b|seconds|\btime\b"), ("tokens", r"tokens"))
+        # Its kind, for the row's cap, comes from the row's words: bytes, time, tokens, lines of code, else a count.
+        kind = next((k for k, w in (("bytes", r"bytes|\bKB\b|\bMB\b"), ("time", r"\bms\b|seconds|\btime\b"), ("tokens", r"tokens"), ("loc", r"lines of code|\bloc\b"))
                      if re.search(w, name, re.I)), "count")
         out["metrics"] = {name: {"dir": "lower", "kind": kind, "samples": [float(last.split()[0])]}}
     else:

@@ -270,6 +270,11 @@ json.dump(run, open("run.json", "w"))
         self.assertIn("same  answer_ms: 5", out)
         self.assertEqual(code, 0, out)
 
+    def test_a_bare_count_of_lines_of_code_is_held_to_the_loc_cap(self):
+        self.base(**{"GOALS.md": GOALS.replace("log lines", "lines of code").replace("log*=ask+10%", "loc=ask+10%")})
+        self.write(**{"l.py": "print(105)"})
+        self.assertIn("grew  lines of code: 100 -> 105", self.done("--costly")[1], "within loc's margin, so it's shown, not asked")
+
     def test_the_verdict_is_saved_whatever_the_output_is_piped_into(self):
         # A turn-end check reads it when the agent read only part of what fium done printed.
         from done import saved_verdict
