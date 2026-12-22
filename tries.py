@@ -61,8 +61,11 @@ def outcome(res, target, cut=False):
         return "crash", f"{', '.join(res['failed'])} fails now"
     if res["blocked"] or res["hard"] or res["grew"]:
         return "discard", moved(res)
-    if res["unmet"] or res["unmeasured"] or res["unshown"] or res["unbuilt"] or res["judge"] or res["dropped"] or res["needs"] or res["pending"] or res["unseen"]:
-        return "park", "required evidence or review missing"
+    # What's looked at by hand waits for fium done. So does a costly row, unless nothing else measured its goal here.
+    judged = {v["goal"] for v in vs.values()}
+    pending = [r["row"] for r in res["rows"] if r["row"] in res["pending"] and r["goal"] not in judged]
+    if owed := [x for k in ("unmet", "unmeasured", "unshown", "unbuilt", "judge", "dropped", "needs") for x in res[k]] + pending:
+        return "park", f"still needs: {'; '.join(owed)}"
     if any(v["verdict"] == "inconclusive" and (v["run"] > v["base"]) == (v.get("dir", "lower") == "lower") for v in vs.values()):
         # Too close to call and moved the wrong way: more reps before anything is decided.
         return "retest", moved(res)
@@ -94,8 +97,8 @@ def attempt(repo, a, base, branch, anchor, changes, feature=None):
         res["unmet"] = [*res["unmet"], *(owe := done_module.owed(repo, sha))]
         owe and print(f"This change still owes: {'; '.join(owe)}.")
     if feature:
-        # fium done still holds the whole change for what's looked at by hand or costly; an idea for it isn't parked on them.
-        res.update(unseen=[], pending=[], unshown=[])
+        # fium done still holds the whole change for what's costly; an idea for it isn't parked on them.
+        res.update(pending=[], unshown=[])
     status, reason = outcome(res, a.target, cut)
     if status == "keep" and anchor != base and not feature:
         # Small rises that each pass against the last keep can't add up: the branch is held to where it left main too.
@@ -105,6 +108,8 @@ def attempt(repo, a, base, branch, anchor, changes, feature=None):
     if status == "keep" and res["raw"]:
         # An agent eval's lucky run is how a keep gets picked, so the numbers logged come from fresh reps.
         status = "confirm"
+    if status == "keep":
+        done_module.keep_live(repo, base, res)
     row = record(repo, a.idea, status, reason, target=a.target, base=base, cut=cut, **({"change": feature[0]} if feature else {}))
     print(f"{row['idea']}: {reason}")
     if status == "confirm":
@@ -121,6 +126,7 @@ def confirm(repo, rows, a):
     res = done(repo, last["base"], base_branch(repo), True)
     status, reason = outcome(res, last.get("target"), last.get("cut", False))
     if status == "keep":
+        done_module.keep_live(repo, last["base"], res)
         cache = done_module.base_cache(repo, head)
         have = json.loads(cache.read_text()) if cache.exists() else {}
         cache.write_text(json.dumps({**have, **{c: {**x, "confirmed": True} for c, x in res["raw"].items() if x["code"] == 0}}))

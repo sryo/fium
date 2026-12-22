@@ -107,7 +107,7 @@ print("run.json")
 
 class Keep(Repo):
     def setUp(self):
-        super().setUp()
+        Repo.setUp(self)
         self.commit("bench", **{"GOALS.md": GOALS, "r.py": BENCH, "tool.py": "a\nb\nc\n", "calls.txt": "10", "ms.txt": "[100, 100, 100]",
                                 "README.md": "why\nhow\nmore\n", ".gitignore": "run.json\n"})
         self.git("checkout", "-q", "-b", "loop")
@@ -229,6 +229,45 @@ class Keep(Repo):
         listed = run().stdout
         self.assertNotIn("a 0", listed, "this loop's list is its own attempts")
         self.assertIn("5 in a row with no keep", self.fium()[1], "each loop counts its own misses; the other's keep doesn't reset them")
+
+
+# A live row reads the machine, here a file outside the repo; tokens is costly.
+class Later(Repo):
+    setUp, attempt = Keep.setUp, Keep.attempt
+
+    def rows(self, *rows):
+        self.git("checkout", "-q", "main")
+        self.commit("rows", **{"GOALS.md": GOALS.replace("1. **Small.**", "1. **Small.**\n2. **Right.**") + "".join(f"| {r} |\n" for r in rows)})
+        self.git("checkout", "-q", "loop"); self.git("reset", "-q", "--hard", "main")
+
+    def test_a_row_checked_by_hand_waits_for_done_on_every_attempt(self):
+        self.rows("1 | it looks right | the screen | by hand: look at it")
+        self.assertEqual(self.attempt("drop a line", **{"tool.py": "a\nb\n"})[1], "keep")
+        code, last, out = self.attempt("drop another", **{"tool.py": "a\n"})
+        self.assertEqual(last, "keep", out)
+        self.assertIn("Not checked by hand: it looks right", out, "it still says what fium done will ask for")
+        r = subprocess.run([sys.executable, str(FIUM), "done"], capture_output=True, text=True, cwd=self.d, env=self.env)
+        self.assertEqual(r.returncode, 1, "the whole change is still held for the look\n" + r.stdout)
+
+    def test_a_costly_row_waits_for_done_only_when_its_goal_was_measured(self):
+        self.rows("1 | tokens | eval | costly: `echo 5`")
+        self.assertEqual(self.attempt("drop a line", **{"tool.py": "a\nb\n"})[1], "keep", "goal 1 has its lines, calls and ms")
+        self.rows("2 | mistakes | eval | costly: `echo 5`")
+        code, last, out = self.attempt("drop two", **{"tool.py": "a\n"})
+        self.assertEqual(last, "park", "nothing else says goal 2 still holds\n" + out)
+        self.assertIn("mistakes", out.strip().splitlines()[-2], "the reason names what it needs")
+
+    def test_a_keeps_live_reading_is_the_next_attempts_before(self):
+        mem = Path(self.tmp.name) / "mem"
+        self.rows(f"2 | memory | live | live: `cat {mem}`")
+        mem.write_text("100\n")
+        subprocess.run([sys.executable, str(FIUM), "done", "--start"], capture_output=True, cwd=self.d, env=self.env)
+        mem.write_text("50\n")
+        self.assertEqual(self.attempt("drop a line", **{"tool.py": "a\nb\n"})[1], "keep")
+        mem.write_text("90\n")
+        code, last, out = self.attempt("drop another", **{"tool.py": "a\n"})
+        self.assertEqual(last, "discard", "90 is under the first 100 but worse than the last keep's 50\n" + out)
+        self.assertIn("50 -> 90", out)
 
 
 # An agent eval: what it spends now varies run to run (TOKENS; the base's run spends 100), and each run is counted.

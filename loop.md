@@ -16,12 +16,13 @@ The user's yes covers every run in the loop, so each run needn't state its cost 
 - If the user is away, cover the Mac before the first try (L4): `veil up --owner <the loop's pid>`, then check `veil status` says a veil is up.
 - `bench/judge` must name everything that judges: scorers, the eval runner, fixtures, and any config that acts in the world (sends, submits, buys). Add what's missing on the base branch first, never inside the loop.
 - Run the bench twice at HEAD. `fium compare` must say only same. If it doesn't, fix the harness or measure noise (`fium noise`) before any attempt.
+- Read the live rows' before once: `fium done --start`. Each keep's readings are then the next attempt's before.
 - A keep comes only from a measured `fium try "<idea>"`; `--record keep` is refused.
 
 ## 3. Each attempt
 1. `fium try`: read the past attempts, and why the ones that touched the same files were dropped.
 2. Make one change, predict its verdict (W1), commit.
-3. `fium try "<idea>"`, with `--target <metric>` when it adds. Add `--costly` only for the tasks `fium affects` names (L2).
+3. `fium try "<idea>"`, with `--target <metric>` when it adds. Rows checked by hand wait for `fium done`, and so does a costly row whose goal another row measured. Add `--costly` when `park` names one, only for the tasks `fium affects` names (L2).
 4. `confirm`: `fium try --confirm --costly`.
 5. `retest`: run it once more with more reps. Anything but `keep`: `git reset --hard` to the last keep.
 

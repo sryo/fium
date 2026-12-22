@@ -193,6 +193,12 @@ def live_before(repo, sha):
     return f, (json.loads(f.read_text()) if f.exists() else {})
 
 
+def keep_live(repo, base, res):
+    # A keep's own live readings are the before of what comes after it; a row it didn't run keeps the one it had.
+    f = live_before(repo, git(repo, "rev-parse", "HEAD").stdout.strip())[0]
+    f.write_text(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "raw": {**live_before(repo, base)[1].get("raw", {}), **res["live"]}}))
+
+
 def checkout(repo):
     return hashlib.sha256(str(Path(repo).resolve()).encode()).hexdigest()[:8]
 
@@ -1137,4 +1143,4 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
               f'each one as it is now, then say what you saw: fium done --by-hand "{unseen[0]}" "<each case and what it shows>".')
     return {"unmet": unmet, "uncontracted": uncontracted, "unseen": unseen, "blocked": blocked, "hard": hard, "grew": grew, "pending": pending,
             "unmeasured": unmeasured, "unshown": unshown, "unbuilt": unbuilt, "unjudged": unjudged, "unimproved": unimproved, "improve": improve, "judge": edits, "raised": {n: raised[n] for n in over}, "dropped": dropped, "needs": needs, "failed": failed,
-            "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "tree": after, "dirty": now_tree["dirty"]}
+            "verdicts": verdicts, "rows": table, "raw": {c: raw[c] for c in costly & set(cmds)}, "live": {c: raw[c] for c in live & set(raw)}, "tree": after, "dirty": now_tree["dirty"]}
