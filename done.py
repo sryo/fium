@@ -779,6 +779,11 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         have = {**at_base(repo, sha, at, costly, now, lambda c, x: c in costly and noisy(c, x)), **read}
         raw = {c: now.get(c) or reused.get(c) or execute(c, work if c in redo else repo)
                for c in dict.fromkeys(cmds + [r["cmd"] for r in rows_run if r["kind"] == "live"])}
+        # A crash that doesn't come back says nothing about the base: what failed there and runs now runs there once more.
+        # Never an agent eval, for its cost, nor what timed out, for the wait.
+        crashed = [c for c in at if c in have and have[c]["code"] and not have[c].get("timeout") and not raw[c]["code"] and c not in costly]
+        if crashed:
+            have.update(at_base(repo, sha, crashed))
         # A timing is judged against the kept base first. Only one that reads worse or too close to call, or better where
         # that's what the change has to show, has the base timed
         # again, with now right after it, so the load both see is the same: a machine's load drifts over a day.
@@ -791,11 +796,12 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
             have.update(at_base(repo, sha, again, (), now, lambda c, x: True, again, work))
             raw.update({c: now[c] for c in again if c in now})
     # A command that failed at the base and runs now was fixed, if it runs in a copy of this tree too. If it doesn't, no copy
-    # can run it (it reads what a build left), so nothing judged it.
-    mended = [c for c in redo if have[c]["code"] and not raw[c]["code"]]
+    # can run it (it reads what a build left), so nothing judged it. Nor did anything judge its numbers, fixed or not.
+    mended, uncopied = [c for c in redo if have[c]["code"] and not raw[c]["code"]], []
     if mended and not swapped:
         with with_old(repo, {}) as wt:
-            mended = [c for c in mended if not execute(c, wt)["code"]]
+            uncopied = [c for c in mended if execute(c, wt)["code"]]
+        mended = [c for c in mended if c not in uncopied]
     edited = {c: kept_here.get("edited", {}).get(c) if c in reused else None for c in redo} if swapped else {}
     edited = {c: x or execute(c, repo) for c, x in edited.items()}
     # An old judge the new code can't run with says nothing: the edited one's numbers show, and the user OKs the edit.
@@ -960,7 +966,7 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
                 # it runs now, still the agent's to fix if it doesn't.
                 why = "fails before and after" if not h["ok"] else "failed at the base"
                 (no_base if h["ok"] else unmeasured).extend(f"{x['metric']} ({why})" for x in rows if x["cmd"] == c and x["kind"] != "live")
-                unjudged += [x["metric"] for x in rows if x["cmd"] == c and x["kind"] != "live" and h["ok"] and c not in mended and x["metric"] not in yes["unjudged"]]
+                unjudged += [x["metric"] for x in rows if x["cmd"] == c and x["kind"] != "live" and h["ok"] and (c not in mended or set(h["metrics"]) - {"tests passing"}) and x["metric"] not in yes["unjudged"]]
                 broke[c] = (h, "") if not h["ok"] else (b, " at the base")
         else:
             say(f"       `{short(c)}`: {state}, as above", "ctx" if h["ok"] else "loud")
@@ -1130,8 +1136,8 @@ def done(repo, sha, branch, with_costly=False, print=print, skip_live=False, nee
         print(f"Couldn't measure: {', '.join(unmeasured)}. It isn't done until they run clean.")
     if no_base:
         print(f"Nothing to compare with: {', '.join(no_base)}. What they read now is shown, not judged.")
-        if unjudged:
-            print(f"Not even a copy of this tree can run {', '.join(unjudged)}: it may read what a build left. Make its command build what it needs.")
+        if lone := [r["metric"] for r in rows if r["metric"] in unjudged and r["cmd"] in uncopied]:
+            print(f"Not even a copy of this tree can run {', '.join(lone)}: it may read what a build left. Make its command build what it needs.")
         if any(u.endswith("(live: no before)") for u in no_base):
             print("A live row's before is read once, when the plan is frozen: fium done --start.")
     for c, (m, where) in broke.items() if unmeasured or no_base else ():

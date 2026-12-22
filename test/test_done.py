@@ -474,6 +474,40 @@ json.dump(run, open("run.json", "w"))
         self.assertNotIn("Couldn't measure", out, "a command the change fixed is never held for how it was")
         self.assertNotEqual(code, 1, out)
 
+    def flaky_base(self, runs):
+        # The clock's command crashes the first `runs` times it runs on the base's files, never on the change's.
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        count = Path(tmp.name) / "n"
+        self.base(**{"m.py": f"""import sys
+from pathlib import Path
+n = Path({str(count)!r})
+if open("n.txt").read() == "5":
+    n.open("a").write("x")
+    if len(n.read_text()) <= {runs}:
+        sys.exit("browser gone")
+print(open("n.txt").read())
+""", "n.txt": "5"})
+        return count
+
+    def test_a_command_that_crashed_once_at_the_base_is_run_there_again_and_judged(self):
+        self.flaky_base(1)
+        self.write(**{"n.txt": "9"})
+        code, out = self.done("--costly")
+        self.assertIn("answer time: 5 -> 9", out, "a crash that doesn't come back hid that it got worse")
+        self.assertNotIn("failed at the base", out)
+        self.assertEqual(code, 3, out)
+
+    def test_a_number_whose_base_crashed_twice_waits_for_the_user(self):
+        count = self.flaky_base(9)
+        self.write(**{"n.txt": "9"})
+        code, out = self.done("--costly")
+        self.assertEqual(count.read_text(), "xx")
+        self.assertIn("Nothing to compare with: answer time (failed at the base)", out)
+        self.assertIn("answer time (nothing to compare it with)", out)
+        self.assertEqual(code, 3, "nothing was compared, so nothing says it can merge")
+        self.git("checkout", "-qb", "ch"); self.git("commit", "-qam", "x")
+        self.assertEqual(self.done("--costly", "--ok", "fine")[0], 0)
+
     def test_a_command_that_couldnt_measure_says_how_it_failed(self):
         self.write(**{"t.py": "import sys; print('working'); sys.exit('no fixtures at the base')"}); self.git("commit", "-qam", "broken base")
         self.write(**{"t.py": "pass"})

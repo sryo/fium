@@ -66,7 +66,7 @@ def outcome(res, target, cut=False):
     judged = {v["goal"] for v in vs.values()} | {r["goal"] for r in res["rows"] if r["from"] in ("kept base", "measured now")}
     wait = {r["row"] for r in res["rows"] if r["goal"] in judged}
     late = [x for x in res["pending"] + [u for u in res["unmeasured"] if " (live: " in u] if x.split(" (live: ")[0] in wait]
-    if owed := [x for k in ("unmet", "unmeasured", "unshown", "unbuilt", "judge", "dropped", "needs", "pending") for x in res[k] if x not in late]:
+    if owed := [x for k in ("unmet", "unmeasured", "unshown", "unbuilt", "judge", "dropped", "unjudged", "needs", "pending") for x in res[k] if x not in late]:
         return "park", f"still needs: {'; '.join(owed)}"
     if any(v["verdict"] == "inconclusive" and (v["run"] > v["base"]) == (v.get("dir", "lower") == "lower") for v in vs.values()):
         # Too close to call and moved the wrong way: more reps before anything is decided.
